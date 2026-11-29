@@ -160,7 +160,7 @@ pub(crate) fn apply_brand_theme(mode: ThemeMode, cx: &mut App) {
         };
         theme.scrollbar_thumb_hover = muted_foreground.opacity(0.6);
         theme.font_family = "MiSans".into();
-        theme.font_size = px(13.0);
+        theme.font_size = px(16.0);
         theme.radius = px(4.0);
         theme.radius_lg = px(6.0);
         theme.shadow = false;
@@ -1040,7 +1040,7 @@ impl Desktop {
                                             view.child(
                                                 img(path.as_ref().clone())
                                                     .size_full()
-                                                    .object_fit(ObjectFit::Cover),
+                                                    .object_fit(ObjectFit::Contain),
                                             )
                                         })
                                         .when(!has_artwork, |view| {
@@ -1058,11 +1058,11 @@ impl Desktop {
                                         .gap_1()
                                         .items_start()
                                         .child(
-                                            div().text_sm().font_medium().truncate().child(title),
+                                            div().text_base().font_medium().truncate().child(title),
                                         )
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(cx.theme().muted_foreground)
                                                 .truncate()
                                                 .child(if author.is_empty() {
@@ -1073,7 +1073,7 @@ impl Desktop {
                                         )
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .text_color(cx.theme().muted_foreground)
                                                 .child(play_count),
                                         ),
@@ -1103,7 +1103,7 @@ impl Desktop {
                     .h(px(28.))
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().font_medium().child("平台热门歌单"))
+                    .child(div().text_base().font_medium().child("平台热门歌单"))
                     .child(
                         h_flex()
                             .items_center()
@@ -1129,7 +1129,7 @@ impl Desktop {
                 view.child(
                     div()
                         .py_4()
-                        .text_sm()
+                        .text_base()
                         .text_color(cx.theme().muted_foreground)
                         .child("正在加载推荐歌单…"),
                 )
@@ -1138,7 +1138,7 @@ impl Desktop {
                 this.child(
                     div()
                         .py_4()
-                        .text_sm()
+                        .text_base()
                         .text_color(cx.theme().muted_foreground)
                         .child("暂时没有推荐歌单。"),
                 )
@@ -1287,7 +1287,7 @@ impl Desktop {
                                                 view.child(
                                                     img(path.as_ref().clone())
                                                         .size_full()
-                                                        .object_fit(ObjectFit::Cover),
+                                                        .object_fit(ObjectFit::Contain),
                                                 )
                                             })
                                             .when(!has_artwork, |view| {
@@ -1340,7 +1340,7 @@ impl Desktop {
                         view.child(
                             div()
                                 .py_4()
-                                .text_sm()
+                                .text_base()
                                 .text_color(cx.theme().muted_foreground)
                                 .child("选择一个榜单查看歌曲。"),
                         )
@@ -1354,7 +1354,7 @@ impl Desktop {
             .child(
                 h_flex().h(px(36.)).items_center().child(
                     div()
-                        .text_sm()
+                        .text_base()
                         .text_color(cx.theme().muted_foreground)
                         .child(if self.busy {
                             "正在搜索…".to_owned()
@@ -1368,7 +1368,7 @@ impl Desktop {
                 view.child(
                     div()
                         .py_4()
-                        .text_sm()
+                        .text_base()
                         .text_color(cx.theme().muted_foreground)
                         .child("输入歌曲名、歌手或专辑进行搜索。"),
                 )
@@ -1460,7 +1460,7 @@ impl Desktop {
                             .pt_2()
                             .border_t_1()
                             .border_color(cx.theme().border)
-                            .text_sm()
+                            .text_base()
                             .font_medium()
                             .child("收藏的平台歌单"),
                     )
@@ -1489,7 +1489,7 @@ impl Desktop {
                                                 view.child(
                                                     img(path.as_ref().clone())
                                                         .size_full()
-                                                        .object_fit(ObjectFit::Cover),
+                                                        .object_fit(ObjectFit::Contain),
                                                 )
                                             })
                                             .when(!has_artwork, |view| {
@@ -1563,7 +1563,7 @@ impl Desktop {
             }))
             .child(
                 div()
-                    .text_sm()
+                    .text_base()
                     .text_color(cx.theme().muted_foreground)
                     .child("导入的音源仅保存在本次运行期间。"),
             )
@@ -1591,13 +1591,13 @@ impl Desktop {
                                 view.child(
                                     img(path.as_ref().clone())
                                         .size_40()
-                                        .object_fit(ObjectFit::Cover),
+                                        .object_fit(ObjectFit::Contain),
                                 )
                             })
                             .child(track.title.clone())
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_base()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(track.artist.clone()),
                             )
@@ -1614,7 +1614,7 @@ impl Desktop {
             .when_some(player.lyrics_error.as_ref(), |view, error| {
                 view.child(
                     div()
-                        .text_sm()
+                        .text_base()
                         .text_color(cx.theme().muted_foreground)
                         .child(format!("歌词加载失败：{error}")),
                 )
@@ -1656,7 +1656,7 @@ impl Desktop {
                     .when_some(translation, |this, text| {
                         this.child(
                             div()
-                                .text_sm()
+                                .text_base()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(text),
                         )
@@ -1697,7 +1697,7 @@ impl Desktop {
                     .child(
                         div()
                             .w(px(28.))
-                            .text_xs()
+                            .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(format!("{:02}", index + 1)),
                     )
@@ -1721,11 +1721,11 @@ impl Desktop {
                                         v_flex()
                                             .min_w_0()
                                             .gap_1()
-                                            .child(div().truncate().text_sm().child(title))
+                                            .child(div().truncate().text_base().child(title))
                                             .child(
                                                 div()
                                                     .truncate()
-                                                    .text_xs()
+                                                    .text_sm()
                                                     .text_color(cx.theme().muted_foreground)
                                                     .child(artist),
                                             ),
@@ -1734,7 +1734,7 @@ impl Desktop {
                                         div()
                                             .w(px(160.))
                                             .truncate()
-                                            .text_xs()
+                                            .text_sm()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(album),
                                     )
@@ -1742,7 +1742,7 @@ impl Desktop {
                                         div()
                                             .w(px(44.))
                                             .text_right()
-                                            .text_xs()
+                                            .text_sm()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(format_time(duration)),
                                     ),
@@ -1839,7 +1839,7 @@ impl Desktop {
                                 view.child(
                                     img(path.as_ref().clone())
                                         .size_full()
-                                        .object_fit(ObjectFit::Cover),
+                                        .object_fit(ObjectFit::Contain),
                                 )
                             })
                             .when(player.artwork.is_none(), |view| {
@@ -1854,11 +1854,17 @@ impl Desktop {
                         v_flex()
                             .min_w_0()
                             .gap_1()
-                            .child(div().truncate().text_sm().font_medium().child(track_title))
                             .child(
                                 div()
                                     .truncate()
-                                    .text_xs()
+                                    .text_base()
+                                    .font_medium()
+                                    .child(track_title),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(track_subtitle),
                             ),
@@ -1874,7 +1880,7 @@ impl Desktop {
                         div()
                             .w(px(40.))
                             .text_right()
-                            .text_xs()
+                            .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(format_time(position)),
                     )
@@ -1887,7 +1893,7 @@ impl Desktop {
                     .child(
                         div()
                             .w(px(40.))
-                            .text_xs()
+                            .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(format_time(duration)),
                     ),
@@ -2067,7 +2073,7 @@ impl Desktop {
                     div()
                         .px_4()
                         .py_1()
-                        .text_xs()
+                        .text_sm()
                         .text_color(cx.theme().danger)
                         .child(status.clone()),
                 )
@@ -2079,7 +2085,7 @@ impl Desktop {
                     .min_h_0()
                     .px(px(14.))
                     .pt(if self.page == Page::Home {
-                        px(24.)
+                        px(34.)
                     } else {
                         px(10.)
                     })
@@ -2116,7 +2122,7 @@ impl Render for Desktop {
                                 .bg(cx.theme().sidebar)
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_base()
                                         .font_semibold()
                                         .text_color(cx.theme().primary)
                                         .child("W C"),

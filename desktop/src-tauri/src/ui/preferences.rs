@@ -448,7 +448,7 @@ impl Desktop {
                 .w_48()
                 .child(Input::new(&self.preferences.offset_input).small());
             if let Some(error) = offset_error {
-                control = control.child(div().text_xs().text_color(theme_danger).child(error));
+                control = control.child(div().text_sm().text_color(theme_danger).child(error));
             }
             control
         };
@@ -792,7 +792,7 @@ impl Desktop {
                 .w_56()
                 .child(Input::new(&editor.input).small());
             if let Some(message) = issue {
-                control = control.child(div().text_xs().text_color(theme_danger).child(message));
+                control = control.child(div().text_sm().text_color(theme_danger).child(message));
             }
             hotkey_rows.push(setting_row(
                 editor.action.label(),
@@ -843,8 +843,8 @@ impl Desktop {
                 None,
                 v_flex()
                     .gap_1()
-                    .child(div().text_sm().text_color(theme_danger).child("注册失败"))
-                    .child(div().text_xs().text_color(theme_danger).child(message)),
+                    .child(div().text_base().text_color(theme_danger).child("注册失败"))
+                    .child(div().text_sm().text_color(theme_danger).child(message)),
                 cx,
             ));
         }
@@ -908,7 +908,7 @@ impl Desktop {
         );
         update_control = update_control.child(
             div()
-                .text_sm()
+                .text_base()
                 .text_color(theme_muted_foreground)
                 .child(format!("当前版本 {}", super::VERSION)),
         );
@@ -916,7 +916,7 @@ impl Desktop {
         if let Some(result) = update_result {
             update_control = update_control.child(
                 div()
-                    .text_sm()
+                    .text_base()
                     .text_color(theme_muted_foreground)
                     .child(result.summary()),
             );
@@ -951,7 +951,7 @@ impl Desktop {
                     .child(div().text_2xl().child("设置"))
                     .child(
                         div()
-                            .text_sm()
+                            .text_base()
                             .text_color(theme_muted_foreground)
                             .child("调整你的听歌习惯。更改后自动保存，无需额外确认。"),
                     ),
@@ -1005,7 +1005,7 @@ fn setting_section(title: &str, hint: Option<&str>, rows: Vec<AnyElement>, cx: &
     if let Some(hint) = hint {
         heading = heading.child(
             div()
-                .text_sm()
+                .text_base()
                 .text_color(cx.theme().muted_foreground)
                 .child(hint.to_owned()),
         );
@@ -1031,11 +1031,11 @@ fn setting_row(
         .flex_1()
         .min_w_0()
         .gap_1()
-        .child(div().text_sm().child(label.into()));
+        .child(div().text_base().child(label.into()));
     if let Some(hint) = hint {
         label_cell = label_cell.child(
             div()
-                .text_xs()
+                .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child(hint.to_owned()),
         );

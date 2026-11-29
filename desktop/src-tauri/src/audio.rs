@@ -5,7 +5,7 @@
 //! 空间音频在文件末尾的内部子模块 `spatial` 里。
 
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -31,6 +31,9 @@ const ARTWORK_MAX_SOURCE_PIXELS: u64 = 20_000_000;
 
 /// 封面重新编码为 JPEG 的质量：85 在肉眼无差别的范围内体积最小。
 const ARTWORK_JPEG_QUALITY: u8 = 85;
+
+/// 避免并发下载同一封面时共用临时文件。
+static ARTWORK_CACHE_WRITE_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Shared, immutable audio payload.
 ///
@@ -684,15 +687,57 @@ pub fn download_artwork(url: &str, id: &str, use_proxy: bool) -> Result<String, 
     // 文件名带上目标边长：旧版本存的是原图，换名后不会再被复用。
     let path = dir.join(format!("{safe_id}-{ARTWORK_MAX_EDGE}.jpg"));
     if path.is_file() {
-        return Ok(path.to_string_lossy().into_owned());
+        if artwork_cache_is_valid(&path) {
+            return Ok(path.to_string_lossy().into_owned());
+        }
+        if let Err(error) = std::fs::remove_file(&path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("删除损坏的封面缓存失败: {error}"));
+            }
+        }
     }
 
     let bytes = download_artwork_bytes(url, use_proxy)?;
     let bytes = normalize_artwork(&bytes)?;
-    let temporary = path.with_extension("jpg.tmp");
-    std::fs::write(&temporary, bytes).map_err(|error| format!("保存封面失败: {error}"))?;
-    std::fs::rename(&temporary, &path).map_err(|error| format!("提交封面缓存失败: {error}"))?;
-    Ok(path.to_string_lossy().into_owned())
+    let write_id = ARTWORK_CACHE_WRITE_ID.fetch_add(1, Ordering::Relaxed);
+    let temporary = dir.join(format!(
+        "{safe_id}-{ARTWORK_MAX_EDGE}-{}-{write_id}.jpg.tmp",
+        std::process::id()
+    ));
+    if let Err(error) = std::fs::write(&temporary, bytes) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("保存封面失败: {error}"));
+    }
+    match std::fs::rename(&temporary, &path) {
+        Ok(()) => Ok(path.to_string_lossy().into_owned()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&temporary);
+            if path.is_file() && artwork_cache_is_valid(&path) {
+                Ok(path.to_string_lossy().into_owned())
+            } else {
+                Err(format!("提交封面缓存失败: {error}"))
+            }
+        }
+    }
+}
+
+/// 只复用尺寸受限且能完整解码的封面缓存。
+fn artwork_cache_is_valid(path: &std::path::Path) -> bool {
+    let dimensions = image::ImageReader::open(path)
+        .ok()
+        .and_then(|reader| reader.with_guessed_format().ok())
+        .and_then(|reader| reader.into_dimensions().ok());
+    let Some((width, height)) = dimensions else {
+        return false;
+    };
+    if width.max(height) > ARTWORK_MAX_EDGE {
+        return false;
+    }
+
+    image::ImageReader::open(path)
+        .ok()
+        .and_then(|reader| reader.with_guessed_format().ok())
+        .is_some_and(|reader| reader.decode().is_ok())
 }
 
 fn download_artwork_bytes(url: &str, use_proxy: bool) -> Result<Vec<u8>, String> {
@@ -783,9 +828,9 @@ fn artwork_target_size(width: u32, height: u32) -> Option<(u32, u32)> {
 mod tests {
     use super::spatial::SpatialSource;
     use super::{
-        ARTWORK_MAX_EDGE, AudioStream, MemorySource, StreamingSource, artwork_pixels_allowed,
-        artwork_target_size, clamp_seek_target, lock, normalize_artwork, samples_to_skip,
-        sink_finished,
+        ARTWORK_CACHE_WRITE_ID, ARTWORK_MAX_EDGE, AudioStream, MemorySource, Ordering,
+        StreamingSource, artwork_cache_is_valid, artwork_pixels_allowed, artwork_target_size,
+        clamp_seek_target, lock, normalize_artwork, samples_to_skip, sink_finished,
     };
     use rodio::{Sink, Source};
     use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -1056,6 +1101,19 @@ mod tests {
         assert_eq!(decoded.height(), ARTWORK_MAX_EDGE / 2);
     }
 
+    #[test]
+    fn artwork_cache_rejects_truncated_image_data() {
+        let path = std::env::temp_dir().join(format!(
+            "wcmusic-artwork-cache-test-{}-{}.jpg",
+            std::process::id(),
+            ARTWORK_CACHE_WRITE_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, png_bytes(16, 16)).expect("写入有效图片");
+        assert!(artwork_cache_is_valid(&path));
+        std::fs::write(&path, b"truncated").expect("覆盖为损坏图片");
+        assert!(!artwork_cache_is_valid(&path));
+        std::fs::remove_file(path).expect("清理测试缓存");
+    }
     #[test]
     fn small_artwork_keeps_its_own_size() {
         let normalized = normalize_artwork(&png_bytes(120, 120)).expect("小封面应当被接受");
