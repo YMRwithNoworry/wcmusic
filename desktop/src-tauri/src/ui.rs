@@ -240,6 +240,8 @@ pub(super) struct Desktop {
     query_revision: u64,
     progress: Entity<SliderState>,
     _progress_subscription: Subscription,
+    volume: Entity<SliderState>,
+    _volume_subscription: Subscription,
 }
 
 impl Desktop {
@@ -253,6 +255,14 @@ impl Desktop {
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索歌曲、歌手或专辑"));
         let player = cx.new(|cx| Player::new(state.clone(), cx));
+        let volume_value = (player.read(cx).snapshot.volume * 100.0).round();
+        let volume = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(100.)
+                .default_value(volume_value)
+                .step(1.)
+        });
         let progress = cx.new(|_| {
             SliderState::new()
                 .min(0.)
@@ -261,22 +271,35 @@ impl Desktop {
                 .step(1.)
         });
         let player_subscription = cx.observe_in(&player, window, |this, player, window, cx| {
-            let snapshot = &player.read(cx).snapshot;
-            let duration = snapshot
-                .current
-                .as_ref()
-                .map(|track| track.duration_ms)
-                .unwrap_or(0);
+            let (duration, position_ms, volume) = {
+                let player = player.read(cx);
+                let snapshot = &player.snapshot;
+                (
+                    snapshot
+                        .current
+                        .as_ref()
+                        .map(|track| track.duration_ms)
+                        .unwrap_or(0),
+                    snapshot.position_ms,
+                    snapshot.volume,
+                )
+            };
             let value = SliderValue::Single(if duration == 0 {
                 0.0
             } else {
-                snapshot.position_ms as f32 * 100.0 / duration as f32
+                position_ms as f32 * 100.0 / duration as f32
             });
             if !this.seeking {
                 this.progress.update(cx, |slider, cx| {
                     if slider.value() != value {
                         slider.set_value(value, window, cx);
                     }
+                });
+            }
+            let volume_value = SliderValue::Single((volume * 100.0).round());
+            if this.volume.read(cx).value() != volume_value {
+                this.volume.update(cx, |slider, cx| {
+                    slider.set_value(volume_value, window, cx);
                 });
             }
             cx.notify();
@@ -307,6 +330,14 @@ impl Desktop {
                 }
             },
         );
+        let volume_subscription =
+            cx.subscribe_in(&volume, window, |this, _, event: &SliderEvent, _, cx| {
+                if let SliderEvent::Change(value) = event {
+                    this.player.update(cx, |player, cx| {
+                        player.set_volume(value.start() / 100.0, cx);
+                    });
+                }
+            });
         let preferences = Preferences::new(window, cx, &settings);
         let main_window = window.window_handle();
         let platform_task = cx.spawn_in(window, async move |this, cx| {
@@ -369,6 +400,8 @@ impl Desktop {
             query_revision: 0,
             progress,
             _progress_subscription: progress_subscription,
+            volume,
+            _volume_subscription: volume_subscription,
         };
         app.refresh_sources(cx);
         app.load_playlists(false, cx);
@@ -1998,6 +2031,12 @@ impl Desktop {
                                     ),
                                 )
                             }),
+                    )
+                    .child(
+                        Slider::new(&self.volume)
+                            .w_16()
+                            .flex_shrink_0()
+                            .accessibility_label("音量"),
                     )
                     .child(
                         Button::new("mode")
