@@ -1907,6 +1907,7 @@ impl Desktop {
             .child(
                 h_flex()
                     .w(px(240.))
+                    .min_w_0()
                     .items_center()
                     .gap_2()
                     .child(
@@ -1935,6 +1936,7 @@ impl Desktop {
                 h_flex()
                     .items_center()
                     .gap_1()
+                    .flex_shrink_0()
                     .child(
                         Button::new("player-favorite")
                             .ghost()
