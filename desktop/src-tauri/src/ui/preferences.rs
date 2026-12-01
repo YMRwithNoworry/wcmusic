@@ -1,11 +1,9 @@
-use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, theme::ThemeMode};
-use gpui_kit::*;
+use ely_core::buttons::{Button, ButtonVariant};
+use ely_core::forms::{Input, InputEvent, Slider, Switch, TextInput};
+use ely_core::layout::ScrollArea;
+use ely_core::theme::{ActiveTheme as _, ControlSize, Mode, Radius};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 
 use crate::hotkey::HotKeyAction;
 use crate::lyrics::{FONT_FAMILIES, HIGHLIGHT_COLORS, STROKE_COLORS, TEXT_COLORS};
@@ -13,6 +11,7 @@ use crate::settings::{AppSettings, HotKeySettings};
 use crate::update::UpdateCheck;
 
 use super::Desktop;
+use super::controls::{h_flex, v_flex};
 
 const QUALITIES: [&str; 3] = ["标准 128k", "高品 320k", "无损 FLAC"];
 const FONT_WEIGHTS: [(f32, &str); 5] = [
@@ -23,20 +22,67 @@ const FONT_WEIGHTS: [(f32, &str); 5] = [
     (700.0, "Bold · 粗体"),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingSlider {
+    SpatialStrength,
+    LyricsHeight,
+    LyricsFontSize,
+    LyricsStrokeWidth,
+    LyricsBackgroundOpacity,
+    LyricsOpacity,
+}
+
+impl SettingSlider {
+    fn spec(self) -> (&'static str, &'static str, f64, f64, f64) {
+        match self {
+            Self::SpatialStrength => ("spatial-strength", "空间音频强度", 0.0, 100.0, 5.0),
+            Self::LyricsHeight => ("lyrics-height", "歌词窗口高度", 120.0, 720.0, 20.0),
+            Self::LyricsFontSize => ("lyrics-font-size", "歌词字号", 16.0, 72.0, 1.0),
+            Self::LyricsStrokeWidth => ("lyrics-stroke-width", "歌词描边粗细", 0.0, 4.0, 0.5),
+            Self::LyricsBackgroundOpacity => (
+                "lyrics-background-opacity",
+                "歌词背景不透明度",
+                0.0,
+                100.0,
+                1.0,
+            ),
+            Self::LyricsOpacity => ("lyrics-opacity", "歌词整体不透明度", 25.0, 100.0, 1.0),
+        }
+    }
+
+    fn value(self, settings: &AppSettings) -> f64 {
+        match self {
+            Self::SpatialStrength => f64::from(settings.spatial_audio_strength),
+            Self::LyricsHeight => f64::from(settings.lyrics.window_height),
+            Self::LyricsFontSize => f64::from(settings.lyrics.font_size),
+            Self::LyricsStrokeWidth => f64::from(settings.lyrics.stroke_width),
+            Self::LyricsBackgroundOpacity => {
+                f64::from(settings.lyrics.background_opacity * 100.0).round()
+            }
+            Self::LyricsOpacity => f64::from(settings.lyrics.opacity * 100.0).round(),
+        }
+    }
+
+    fn display(self, value: f64) -> String {
+        match self {
+            Self::SpatialStrength | Self::LyricsBackgroundOpacity | Self::LyricsOpacity => {
+                format!("{value:.0}%")
+            }
+            Self::LyricsStrokeWidth => format!("{value:.1}"),
+            _ => format!("{value:.0}"),
+        }
+    }
+}
+
 struct HotKeyEditor {
     action: HotKeyAction,
-    input: Entity<InputState>,
+    input: Entity<TextInput>,
 }
 
 /// Retained controls and background work owned by the desktop preferences page.
 pub(super) struct Preferences {
-    spatial_strength: Entity<SliderState>,
-    lyrics_height: Entity<SliderState>,
-    lyrics_font_size: Entity<SliderState>,
-    lyrics_stroke_width: Entity<SliderState>,
-    lyrics_background_opacity: Entity<SliderState>,
-    lyrics_opacity: Entity<SliderState>,
-    offset_input: Entity<InputState>,
+    offset_input: Entity<TextInput>,
+    slider_drag: Option<(SettingSlider, Option<f64>)>,
     hotkey_editors: Vec<HotKeyEditor>,
     _subscriptions: Vec<Subscription>,
     update_checking: bool,
@@ -51,137 +97,20 @@ impl Preferences {
         settings: &AppSettings,
     ) -> Self {
         let mut subscriptions = Vec::new();
-        let spatial_strength = cx.new(|_| {
-            SliderState::new()
-                .min(0.0)
-                .max(100.0)
-                .step(5.0)
-                .default_value(settings.spatial_audio_strength as f32)
-        });
-        subscriptions.push(cx.subscribe_in(
-            &spatial_strength,
-            window,
-            |this, _, event: &SliderEvent, _, cx| match event {
-                SliderEvent::Change(_) => cx.notify(),
-                SliderEvent::Release(value) => {
-                    let strength = value.start().round().clamp(0.0, 100.0) as u32;
-                    this.settings.spatial_audio_strength = strength;
-                    let enabled = this.settings.spatial_audio_enabled;
-                    this.player
-                        .update(cx, |player, _| player.set_spatial(enabled, strength));
-                    this.save(cx);
-                    cx.notify();
-                }
-            },
-        ));
-
-        let lyrics_height = cx.new(|_| {
-            SliderState::new()
-                .min(120.0)
-                .max(720.0)
-                .step(20.0)
-                .default_value(settings.lyrics.window_height)
-        });
-        subscriptions.push(cx.subscribe_in(
-            &lyrics_height,
-            window,
-            |this, _, event: &SliderEvent, window, cx| match event {
-                SliderEvent::Change(_) => cx.notify(),
-                SliderEvent::Release(value) => {
-                    this.settings.lyrics.window_height = value.start();
-                    this.persist_lyrics_preferences(window, cx);
-                }
-            },
-        ));
-
-        let lyrics_font_size = cx.new(|_| {
-            SliderState::new()
-                .min(16.0)
-                .max(72.0)
-                .step(1.0)
-                .default_value(settings.lyrics.font_size)
-        });
-        subscriptions.push(cx.subscribe_in(
-            &lyrics_font_size,
-            window,
-            |this, _, event: &SliderEvent, window, cx| match event {
-                SliderEvent::Change(_) => cx.notify(),
-                SliderEvent::Release(value) => {
-                    this.settings.lyrics.font_size = value.start();
-                    this.persist_lyrics_preferences(window, cx);
-                }
-            },
-        ));
-
-        let lyrics_stroke_width = cx.new(|_| {
-            SliderState::new()
-                .min(0.0)
-                .max(4.0)
-                .step(0.5)
-                .default_value(settings.lyrics.stroke_width)
-        });
-        subscriptions.push(cx.subscribe_in(
-            &lyrics_stroke_width,
-            window,
-            |this, _, event: &SliderEvent, window, cx| match event {
-                SliderEvent::Change(_) => cx.notify(),
-                SliderEvent::Release(value) => {
-                    this.settings.lyrics.stroke_width = value.start();
-                    this.persist_lyrics_preferences(window, cx);
-                }
-            },
-        ));
-
-        let lyrics_background_opacity = cx.new(|_| {
-            SliderState::new()
-                .min(0.0)
-                .max(100.0)
-                .step(1.0)
-                .default_value((settings.lyrics.background_opacity * 100.0).round())
-        });
-        subscriptions.push(cx.subscribe_in(
-            &lyrics_background_opacity,
-            window,
-            |this, _, event: &SliderEvent, window, cx| match event {
-                SliderEvent::Change(_) => cx.notify(),
-                SliderEvent::Release(value) => {
-                    this.settings.lyrics.background_opacity = value.start() / 100.0;
-                    this.persist_lyrics_preferences(window, cx);
-                }
-            },
-        ));
-
-        let lyrics_opacity = cx.new(|_| {
-            SliderState::new()
-                .min(25.0)
-                .max(100.0)
-                .step(1.0)
-                .default_value((settings.lyrics.opacity * 100.0).round())
-        });
-        subscriptions.push(cx.subscribe_in(
-            &lyrics_opacity,
-            window,
-            |this, _, event: &SliderEvent, window, cx| match event {
-                SliderEvent::Change(_) => cx.notify(),
-                SliderEvent::Release(value) => {
-                    this.settings.lyrics.opacity = value.start() / 100.0;
-                    this.persist_lyrics_preferences(window, cx);
-                }
-            },
-        ));
-
         let offset_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(settings.lyrics.offset_ms.to_string())
-                .placeholder("-30000 到 30000")
+            let mut input = TextInput::new(window, cx)
+                .label("歌词延迟")
+                .placeholder("-30000 到 30000");
+            input.set_text(settings.lyrics.offset_ms.to_string(), cx);
+            input
         });
         subscriptions.push(cx.subscribe_in(
             &offset_input,
             window,
             |this, state, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    let value = state.read(cx).value().parse::<i64>().ok();
+                InputEvent::Changed => cx.notify(),
+                InputEvent::Submit | InputEvent::Blur => {
+                    let value = state.read(cx).text().parse::<i64>().ok();
                     if let Some(value) = value.filter(|value| (-30_000..=30_000).contains(value)) {
                         if this.settings.lyrics.offset_ms != value {
                             this.settings.lyrics.offset_ms = value;
@@ -200,15 +129,17 @@ impl Preferences {
         let mut hotkey_editors = Vec::with_capacity(HotKeyAction::ALL.len());
         for action in HotKeyAction::ALL {
             let input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(settings.hotkeys.binding(action).to_owned())
-                    .placeholder("ctrl-alt-space；留空可停用")
+                let mut input = TextInput::new(window, cx)
+                    .label(action.label())
+                    .placeholder("ctrl-alt-space；留空可停用");
+                input.set_text(settings.hotkeys.binding(action), cx);
+                input
             });
             subscriptions.push(cx.subscribe_in(
                 &input,
                 window,
                 |_, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
+                    if matches!(event, InputEvent::Changed) {
                         cx.notify();
                     }
                 },
@@ -217,12 +148,7 @@ impl Preferences {
         }
 
         Self {
-            spatial_strength,
-            lyrics_height,
-            lyrics_font_size,
-            lyrics_stroke_width,
-            lyrics_background_opacity,
-            lyrics_opacity,
+            slider_drag: None,
             offset_input,
             hotkey_editors,
             _subscriptions: subscriptions,
@@ -232,43 +158,151 @@ impl Preferences {
         }
     }
 
+    pub(super) fn cancel_slider_drag(&mut self) -> bool {
+        self.slider_drag.take().is_some()
+    }
+
     fn hotkey_candidate(&self, current: &HotKeySettings, cx: &App) -> HotKeySettings {
         let mut candidate = current.clone();
         for editor in &self.hotkey_editors {
-            candidate.set_binding(editor.action, editor.input.read(cx).value().to_string());
+            candidate.set_binding(editor.action, editor.input.read(cx).text().to_string());
         }
         candidate
     }
 
-    fn editor(&self, action: HotKeyAction) -> Option<&Entity<InputState>> {
-        self.hotkey_editors
-            .iter()
-            .find(|editor| editor.action == action)
-            .map(|editor| &editor.input)
-    }
-
     fn offset_error(&self, cx: &App) -> Option<String> {
-        let value = self.offset_input.read(cx).value();
+        let value = self.offset_input.read(cx).text();
         match value.parse::<i64>() {
             Ok(value) if (-30_000..=30_000).contains(&value) => None,
             _ => Some("请输入 -30000 至 30000 之间的整数；按 Enter 或离开输入框后应用".to_owned()),
         }
     }
-    pub(super) fn sync_lyrics_height(
-        &self,
-        height: f32,
-        window: &mut Window,
-        cx: &mut Context<Desktop>,
-    ) {
-        self.lyrics_height.update(cx, |slider, cx| {
-            if (slider.value().start() - height).abs() > f32::EPSILON {
-                slider.set_value(height, window, cx);
-            }
-        });
-    }
 }
 
 impl Desktop {
+    fn commit_setting_slider(
+        &mut self,
+        slider: SettingSlider,
+        value: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if slider.value(&self.settings) == value {
+            cx.notify();
+            return;
+        }
+        match slider {
+            SettingSlider::SpatialStrength => {
+                let strength = value.round() as u32;
+                self.settings.spatial_audio_strength = strength;
+                let enabled = self.settings.spatial_audio_enabled;
+                self.player
+                    .update(cx, |player, _| player.set_spatial(enabled, strength));
+                self.save(cx);
+                return;
+            }
+            SettingSlider::LyricsHeight => self.settings.lyrics.window_height = value as f32,
+            SettingSlider::LyricsFontSize => self.settings.lyrics.font_size = value as f32,
+            SettingSlider::LyricsStrokeWidth => self.settings.lyrics.stroke_width = value as f32,
+            SettingSlider::LyricsBackgroundOpacity => {
+                self.settings.lyrics.background_opacity = (value / 100.0) as f32;
+            }
+            SettingSlider::LyricsOpacity => self.settings.lyrics.opacity = (value / 100.0) as f32,
+        }
+        self.persist_lyrics_preferences(window, cx);
+    }
+
+    fn finish_setting_slider_drag(
+        &mut self,
+        slider: SettingSlider,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((active, value)) = self.preferences.slider_drag
+            && active == slider
+        {
+            self.preferences.slider_drag = None;
+            if let Some(value) = value {
+                self.commit_setting_slider(slider, value, window, cx);
+            }
+        }
+    }
+
+    fn render_setting_slider(
+        &self,
+        slider: SettingSlider,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (id, name, min, max, step) = slider.spec();
+        let value = match self.preferences.slider_drag {
+            Some((active, Some(value))) if active == slider => value,
+            _ => slider.value(&self.settings).clamp(min, max),
+        };
+        let disabled =
+            slider == SettingSlider::SpatialStrength && !self.settings.spatial_audio_enabled;
+        let desktop = cx.entity().downgrade();
+        h_flex()
+            .gap_3()
+            .child(
+                div()
+                    .id((ElementId::from("preference-slider"), id))
+                    .w_48()
+                    .when(!disabled, |track| {
+                        track
+                            .capture_any_mouse_down(cx.listener(
+                                move |this, event: &MouseDownEvent, _, _| {
+                                    if event.button == MouseButton::Left {
+                                        this.preferences.slider_drag = Some((slider, None));
+                                    }
+                                },
+                            ))
+                            .capture_any_mouse_up(cx.listener(
+                                move |this, event: &MouseUpEvent, window, cx| {
+                                    if event.button == MouseButton::Left {
+                                        this.finish_setting_slider_drag(slider, window, cx);
+                                    }
+                                },
+                            ))
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.finish_setting_slider_drag(slider, window, cx);
+                                }),
+                            )
+                    })
+                    .child(
+                        Slider::new(id, value)
+                            .label(name)
+                            .range(min, max)
+                            .step(step)
+                            .disabled(disabled)
+                            .on_change(move |value, window, cx| {
+                                let _ = desktop.update(cx, |this, cx| {
+                                    if let Some((active, pending)) =
+                                        &mut this.preferences.slider_drag
+                                        && *active == slider
+                                    {
+                                        *pending = Some(value);
+                                        cx.notify();
+                                    } else {
+                                        this.commit_setting_slider(slider, value, window, cx);
+                                    }
+                                });
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .w(if slider == SettingSlider::LyricsHeight {
+                        rems(3.0)
+                    } else {
+                        rems(2.5)
+                    })
+                    .text_right()
+                    .child(slider.display(value)),
+            )
+    }
+
     fn persist_lyrics_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.lyrics.clamp();
         self.save(cx);
@@ -291,12 +325,7 @@ impl Desktop {
         true
     }
 
-    fn replace_hotkey_drafts(
-        &mut self,
-        hotkeys: &HotKeySettings,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn replace_hotkey_drafts(&mut self, hotkeys: &HotKeySettings, cx: &mut Context<Self>) {
         let inputs = self
             .preferences
             .hotkey_editors
@@ -305,7 +334,7 @@ impl Desktop {
             .collect::<Vec<_>>();
         for (action, input) in inputs {
             let value = hotkeys.binding(action).to_owned();
-            input.update(cx, |state, cx| state.set_value(value, window, cx));
+            input.update(cx, |state, cx| state.set_text(value, cx));
         }
         cx.notify();
     }
@@ -315,56 +344,33 @@ impl Desktop {
     pub(super) fn render_preferences(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = &self.settings;
         let lyrics = &settings.lyrics;
-        let theme_background = cx.theme().background;
-        let theme_foreground = cx.theme().foreground;
-        let theme_muted_foreground = cx.theme().muted_foreground;
-        let theme_danger = cx.theme().danger;
+        let theme_background = cx.theme().colors.bg;
+        let theme_foreground = cx.theme().colors.fg;
+        let theme_muted_foreground = cx.theme().colors.fg_muted;
+        let theme_danger = cx.theme().colors.danger;
         let hotkey_candidate = self.preferences.hotkey_candidate(&settings.hotkeys, cx);
         let hotkey_validation = validate_hotkeys(&hotkey_candidate);
         let active_hotkey_errors = self.platform.hotkey_errors();
-        let spatial_strength = self
-            .preferences
-            .spatial_strength
-            .read(cx)
-            .value()
-            .start()
-            .round() as u32;
-        let lyrics_height = self
-            .preferences
-            .lyrics_height
-            .read(cx)
-            .value()
-            .start()
-            .round() as u32;
-        let lyrics_font_size = self
-            .preferences
-            .lyrics_font_size
-            .read(cx)
-            .value()
-            .start()
-            .round() as u32;
-        let lyrics_stroke_width = self
-            .preferences
-            .lyrics_stroke_width
-            .read(cx)
-            .value()
-            .start();
-        let lyrics_background_opacity = self
-            .preferences
-            .lyrics_background_opacity
-            .read(cx)
-            .value()
-            .start()
-            .round() as u32;
-        let lyrics_opacity = self
-            .preferences
-            .lyrics_opacity
-            .read(cx)
-            .value()
-            .start()
-            .round() as u32;
-
-        let appearance = settings.dark_theme;
+        let appearance = setting_section(
+            "外观",
+            None,
+            vec![setting_row(
+                "深色主题",
+                None,
+                Switch::new("dark-theme", settings.dark_theme)
+                    .name("深色主题")
+                    .on_change(setting_switch_listener(cx, |this, enabled, _, cx| {
+                        this.settings.dark_theme = enabled;
+                        super::apply_brand_theme(
+                            if enabled { Mode::Dark } else { Mode::Light },
+                            cx,
+                        );
+                        this.save(cx);
+                    })),
+                cx,
+            )],
+            cx,
+        );
         let playback = setting_section(
             "播放",
             None,
@@ -372,46 +378,46 @@ impl Desktop {
                 setting_row(
                     "播放方式",
                     None,
-                    Button::new("playback-mode")
-                        .outline()
-                        .small()
-                        .label(format!("{}  ·  更改", settings.playback_mode.label()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.playback_mode = this.settings.playback_mode.next();
-                            this.save(cx);
-                            cx.notify();
-                        })),
+                    Button::new(
+                        "playback-mode",
+                        format!("{}  ·  更改", settings.playback_mode.label()),
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.playback_mode = this.settings.playback_mode.next();
+                        this.save(cx);
+                        cx.notify();
+                    })),
                     cx,
                 ),
                 setting_row(
                     "音质",
                     None,
-                    Button::new("playback-quality")
-                        .outline()
-                        .small()
-                        .label(format!(
-                            "{}  ·  更改",
-                            QUALITIES[settings.quality_index.min(2)]
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.quality_index =
-                                (this.settings.quality_index + 1) % QUALITIES.len();
-                            this.save(cx);
-                            cx.notify();
-                        })),
+                    Button::new(
+                        "playback-quality",
+                        format!("{}  ·  更改", QUALITIES[settings.quality_index.min(2)]),
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.quality_index =
+                            (this.settings.quality_index + 1) % QUALITIES.len();
+                        this.save(cx);
+                        cx.notify();
+                    })),
                     cx,
                 ),
                 setting_row(
                     "空间音频",
                     Some("双耳空间化：拓宽、串扰、早期反射与房间混响"),
-                    Switch::new("spatial-audio")
-                        .accessibility_label("空间音频")
-                        .checked(settings.spatial_audio_enabled)
-                        .on_change(cx.listener(|this, enabled, _, cx| {
-                            this.settings.spatial_audio_enabled = *enabled;
+                    Switch::new("spatial-audio", settings.spatial_audio_enabled)
+                        .name("空间音频")
+                        .on_change(setting_switch_listener(cx, |this, enabled, _, cx| {
+                            this.settings.spatial_audio_enabled = enabled;
                             let strength = this.settings.spatial_audio_strength;
                             this.player
-                                .update(cx, |player, _| player.set_spatial(*enabled, strength));
+                                .update(cx, |player, _| player.set_spatial(enabled, strength));
                             this.save(cx);
                             cx.notify();
                         })),
@@ -420,21 +426,7 @@ impl Desktop {
                 setting_row(
                     "空间强度",
                     Some("0% 为原声；增加后增强声场拓宽、早期反射与房间混响"),
-                    h_flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            Slider::new(&self.preferences.spatial_strength)
-                                .disabled(!settings.spatial_audio_enabled)
-                                .w_48()
-                                .accessibility_label("空间音频强度"),
-                        )
-                        .child(
-                            div()
-                                .w_10()
-                                .text_right()
-                                .child(format!("{spatial_strength}%")),
-                        ),
+                    self.render_setting_slider(SettingSlider::SpatialStrength, cx),
                     cx,
                 ),
             ],
@@ -446,7 +438,7 @@ impl Desktop {
             let mut control = v_flex()
                 .gap_1()
                 .w_48()
-                .child(Input::new(&self.preferences.offset_input).small());
+                .child(Input::new(&self.preferences.offset_input).size(ControlSize::Sm));
             if let Some(error) = offset_error {
                 control = control.child(div().text_sm().text_color(theme_danger).child(error));
             }
@@ -459,38 +451,38 @@ impl Desktop {
                 setting_row(
                     "桌面歌词",
                     Some("启动时自动显示置顶歌词窗口"),
-                    Switch::new("lyrics-enabled")
-                        .accessibility_label("桌面歌词")
-                        .checked(settings.lyrics_enabled)
-                        .on_change(cx.listener(|this, enabled, window, cx| {
-                            this.set_lyrics_enabled(*enabled, window, cx);
+                    Switch::new("lyrics-enabled", settings.lyrics_enabled)
+                        .name("桌面歌词")
+                        .on_change(setting_switch_listener(cx, |this, enabled, window, cx| {
+                            this.set_lyrics_enabled(enabled, window, cx);
                         })),
                     cx,
                 ),
                 setting_row(
                     "桌面歌词窗口",
                     None,
-                    Button::new("toggle-lyrics-window")
-                        .outline()
-                        .small()
-                        .label(if settings.lyrics_enabled {
+                    Button::new(
+                        "toggle-lyrics-window",
+                        if settings.lyrics_enabled {
                             "隐藏"
                         } else {
                             "显示"
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.set_lyrics_enabled(!this.settings.lyrics_enabled, window, cx);
-                        })),
+                        },
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.set_lyrics_enabled(!this.settings.lyrics_enabled, window, cx);
+                    })),
                     cx,
                 ),
                 setting_row(
                     "显示翻译",
                     None,
-                    Switch::new("lyrics-translation")
-                        .accessibility_label("显示翻译")
-                        .checked(lyrics.show_translation)
-                        .on_change(cx.listener(|this, enabled, window, cx| {
-                            this.settings.lyrics.show_translation = *enabled;
+                    Switch::new("lyrics-translation", lyrics.show_translation)
+                        .name("显示翻译")
+                        .on_change(setting_switch_listener(cx, |this, enabled, window, cx| {
+                            this.settings.lyrics.show_translation = enabled;
                             this.persist_lyrics_preferences(window, cx);
                         })),
                     cx,
@@ -498,11 +490,10 @@ impl Desktop {
                 setting_row(
                     "逐字填充",
                     None,
-                    Switch::new("lyrics-karaoke")
-                        .accessibility_label("逐字填充")
-                        .checked(lyrics.karaoke)
-                        .on_change(cx.listener(|this, enabled, window, cx| {
-                            this.settings.lyrics.karaoke = *enabled;
+                    Switch::new("lyrics-karaoke", lyrics.karaoke)
+                        .name("逐字填充")
+                        .on_change(setting_switch_listener(cx, |this, enabled, window, cx| {
+                            this.settings.lyrics.karaoke = enabled;
                             this.persist_lyrics_preferences(window, cx);
                         })),
                     cx,
@@ -510,11 +501,10 @@ impl Desktop {
                 setting_row(
                     "单行模式",
                     Some("关闭后显示多行上下文，当前歌词居中滚动"),
-                    Switch::new("lyrics-single-line")
-                        .accessibility_label("单行模式")
-                        .checked(lyrics.single_line)
-                        .on_change(cx.listener(|this, enabled, window, cx| {
-                            this.settings.lyrics.single_line = *enabled;
+                    Switch::new("lyrics-single-line", lyrics.single_line)
+                        .name("单行模式")
+                        .on_change(setting_switch_listener(cx, |this, enabled, window, cx| {
+                            this.settings.lyrics.single_line = enabled;
                             this.persist_lyrics_preferences(window, cx);
                         })),
                     cx,
@@ -522,25 +512,16 @@ impl Desktop {
                 setting_row(
                     "歌词窗口高度",
                     Some("增加高度可同时显示更多行歌词"),
-                    h_flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            Slider::new(&self.preferences.lyrics_height)
-                                .w_48()
-                                .accessibility_label("歌词窗口高度"),
-                        )
-                        .child(div().w_12().text_right().child(format!("{lyrics_height}"))),
+                    self.render_setting_slider(SettingSlider::LyricsHeight, cx),
                     cx,
                 ),
                 setting_row(
                     "窗口置顶",
                     None,
-                    Switch::new("lyrics-always-on-top")
-                        .accessibility_label("窗口置顶")
-                        .checked(lyrics.always_on_top)
-                        .on_change(cx.listener(|this, enabled, window, cx| {
-                            this.settings.lyrics.always_on_top = *enabled;
+                    Switch::new("lyrics-always-on-top", lyrics.always_on_top)
+                        .name("窗口置顶")
+                        .on_change(setting_switch_listener(cx, |this, enabled, window, cx| {
+                            this.settings.lyrics.always_on_top = enabled;
                             this.persist_lyrics_preferences(window, cx);
                         })),
                     cx,
@@ -548,11 +529,10 @@ impl Desktop {
                 setting_row(
                     "锁定鼠标穿透",
                     Some("锁定时点击会落到下层窗口；拖动歌词窗口前请先解锁"),
-                    Switch::new("lyrics-locked")
-                        .accessibility_label("锁定鼠标穿透")
-                        .checked(lyrics.locked)
-                        .on_change(cx.listener(|this, enabled, window, cx| {
-                            this.settings.lyrics.locked = *enabled;
+                    Switch::new("lyrics-locked", lyrics.locked)
+                        .name("锁定鼠标穿透")
+                        .on_change(setting_switch_listener(cx, |this, enabled, window, cx| {
+                            this.settings.lyrics.locked = enabled;
                             this.persist_lyrics_preferences(window, cx);
                         })),
                     cx,
@@ -560,27 +540,31 @@ impl Desktop {
                 setting_row(
                     "对齐方式",
                     None,
-                    Button::new("lyrics-alignment")
-                        .outline()
-                        .small()
-                        .label(format!("{}  ·  更改", lyrics.alignment.label()))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.settings.lyrics.alignment = this.settings.lyrics.alignment.next();
-                            this.persist_lyrics_preferences(window, cx);
-                        })),
+                    Button::new(
+                        "lyrics-alignment",
+                        format!("{}  ·  更改", lyrics.alignment.label()),
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settings.lyrics.alignment = this.settings.lyrics.alignment.next();
+                        this.persist_lyrics_preferences(window, cx);
+                    })),
                     cx,
                 ),
                 setting_row(
                     "切换动画",
                     Some("歌词换行缓动；选择无动画可停用"),
-                    Button::new("lyrics-animation")
-                        .outline()
-                        .small()
-                        .label(format!("{}  ·  更改", lyrics.animation.label()))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.settings.lyrics.animation = this.settings.lyrics.animation.next();
-                            this.persist_lyrics_preferences(window, cx);
-                        })),
+                    Button::new(
+                        "lyrics-animation",
+                        format!("{}  ·  更改", lyrics.animation.label()),
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settings.lyrics.animation = this.settings.lyrics.animation.next();
+                        this.persist_lyrics_preferences(window, cx);
+                    })),
                     cx,
                 ),
                 setting_row(
@@ -600,167 +584,116 @@ impl Desktop {
                 setting_row(
                     "字体",
                     None,
-                    Button::new("lyrics-font-family")
-                        .outline()
-                        .small()
-                        .label(format!("{}  ·  更改", lyrics.font_family))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let current = this.settings.lyrics.font_family.as_str();
-                            let index = FONT_FAMILIES
-                                .iter()
-                                .position(|font| *font == current)
-                                .unwrap_or(0);
-                            this.settings.lyrics.font_family =
-                                FONT_FAMILIES[(index + 1) % FONT_FAMILIES.len()].to_owned();
-                            this.persist_lyrics_preferences(window, cx);
-                        })),
+                    Button::new(
+                        "lyrics-font-family",
+                        format!("{}  ·  更改", lyrics.font_family),
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let current = this.settings.lyrics.font_family.as_str();
+                        let index = FONT_FAMILIES
+                            .iter()
+                            .position(|font| *font == current)
+                            .unwrap_or(0);
+                        this.settings.lyrics.font_family =
+                            FONT_FAMILIES[(index + 1) % FONT_FAMILIES.len()].to_owned();
+                        this.persist_lyrics_preferences(window, cx);
+                    })),
                     cx,
                 ),
                 setting_row(
                     "字重 / 字体形式",
                     Some("Thin、Regular、Bold 等形式；系统字体以已安装的字重为准"),
-                    Button::new("lyrics-font-weight")
-                        .outline()
-                        .small()
-                        .label(format!(
-                            "{}  ·  更改",
-                            font_weight_label(lyrics.font_weight)
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let index = FONT_WEIGHTS
-                                .iter()
-                                .position(|(weight, _)| {
-                                    (*weight - this.settings.lyrics.font_weight).abs() < 1.0
-                                })
-                                .unwrap_or(0);
-                            this.settings.lyrics.font_weight =
-                                FONT_WEIGHTS[(index + 1) % FONT_WEIGHTS.len()].0;
-                            this.persist_lyrics_preferences(window, cx);
-                        })),
+                    Button::new(
+                        "lyrics-font-weight",
+                        format!("{}  ·  更改", font_weight_label(lyrics.font_weight)),
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let index = FONT_WEIGHTS
+                            .iter()
+                            .position(|(weight, _)| {
+                                (*weight - this.settings.lyrics.font_weight).abs() < 1.0
+                            })
+                            .unwrap_or(0);
+                        this.settings.lyrics.font_weight =
+                            FONT_WEIGHTS[(index + 1) % FONT_WEIGHTS.len()].0;
+                        this.persist_lyrics_preferences(window, cx);
+                    })),
                     cx,
                 ),
                 setting_row(
                     "字号",
                     None,
-                    h_flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            Slider::new(&self.preferences.lyrics_font_size)
-                                .w_48()
-                                .accessibility_label("歌词字号"),
-                        )
-                        .child(
-                            div()
-                                .w_10()
-                                .text_right()
-                                .child(format!("{lyrics_font_size}")),
-                        ),
+                    self.render_setting_slider(SettingSlider::LyricsFontSize, cx),
                     cx,
                 ),
                 setting_row(
                     "文字颜色",
                     None,
-                    Button::new("lyrics-text-color")
-                        .outline()
-                        .small()
-                        .label(format!("#{:06X}  ·  更改", lyrics.text_color & 0x00FF_FFFF))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.settings.lyrics.text_color =
-                                next_color(&TEXT_COLORS, this.settings.lyrics.text_color);
-                            this.persist_lyrics_preferences(window, cx);
-                        })),
+                    Button::new(
+                        "lyrics-text-color",
+                        format!("#{:06X}  ·  更改", lyrics.text_color & 0x00FF_FFFF),
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settings.lyrics.text_color =
+                            next_color(&TEXT_COLORS, this.settings.lyrics.text_color);
+                        this.persist_lyrics_preferences(window, cx);
+                    })),
                     cx,
                 ),
                 setting_row(
                     "高亮颜色",
                     None,
-                    Button::new("lyrics-highlight-color")
-                        .outline()
-                        .small()
-                        .label(format!(
-                            "#{:06X}  ·  更改",
-                            lyrics.highlight_color & 0x00FF_FFFF
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.settings.lyrics.highlight_color =
-                                next_color(&HIGHLIGHT_COLORS, this.settings.lyrics.highlight_color);
-                            this.persist_lyrics_preferences(window, cx);
-                        })),
+                    Button::new(
+                        "lyrics-highlight-color",
+                        format!("#{:06X}  ·  更改", lyrics.highlight_color & 0x00FF_FFFF),
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settings.lyrics.highlight_color =
+                            next_color(&HIGHLIGHT_COLORS, this.settings.lyrics.highlight_color);
+                        this.persist_lyrics_preferences(window, cx);
+                    })),
                     cx,
                 ),
                 setting_row(
                     "描边颜色",
                     None,
-                    Button::new("lyrics-stroke-color")
-                        .outline()
-                        .small()
-                        .label(format!(
-                            "#{:06X}  ·  更改",
-                            lyrics.stroke_color & 0x00FF_FFFF
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.settings.lyrics.stroke_color =
-                                next_color(&STROKE_COLORS, this.settings.lyrics.stroke_color);
-                            this.persist_lyrics_preferences(window, cx);
-                        })),
+                    Button::new(
+                        "lyrics-stroke-color",
+                        format!("#{:06X}  ·  更改", lyrics.stroke_color & 0x00FF_FFFF),
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settings.lyrics.stroke_color =
+                            next_color(&STROKE_COLORS, this.settings.lyrics.stroke_color);
+                        this.persist_lyrics_preferences(window, cx);
+                    })),
                     cx,
                 ),
                 setting_row(
                     "描边粗细",
                     None,
-                    h_flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            Slider::new(&self.preferences.lyrics_stroke_width)
-                                .w_48()
-                                .accessibility_label("歌词描边粗细"),
-                        )
-                        .child(
-                            div()
-                                .w_10()
-                                .text_right()
-                                .child(format!("{lyrics_stroke_width:.1}")),
-                        ),
+                    self.render_setting_slider(SettingSlider::LyricsStrokeWidth, cx),
                     cx,
                 ),
                 setting_row(
                     "背景不透明度",
                     None,
-                    h_flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            Slider::new(&self.preferences.lyrics_background_opacity)
-                                .w_48()
-                                .accessibility_label("歌词背景不透明度"),
-                        )
-                        .child(
-                            div()
-                                .w_10()
-                                .text_right()
-                                .child(format!("{lyrics_background_opacity}%")),
-                        ),
+                    self.render_setting_slider(SettingSlider::LyricsBackgroundOpacity, cx),
                     cx,
                 ),
                 setting_row(
                     "整体不透明度",
                     None,
-                    h_flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            Slider::new(&self.preferences.lyrics_opacity)
-                                .w_48()
-                                .accessibility_label("歌词整体不透明度"),
-                        )
-                        .child(
-                            div()
-                                .w_10()
-                                .text_right()
-                                .child(format!("{lyrics_opacity}%")),
-                        ),
+                    self.render_setting_slider(SettingSlider::LyricsOpacity, cx),
                     cx,
                 ),
             ],
@@ -771,11 +704,10 @@ impl Desktop {
         hotkey_rows.push(setting_row(
             "启用全局快捷键",
             Some("关闭后不再占用其它程序的按键"),
-            Switch::new("global-hotkeys-enabled")
-                .accessibility_label("启用全局快捷键")
-                .checked(settings.hotkeys.enabled)
-                .on_change(cx.listener(|this, enabled, _, cx| {
-                    this.settings.hotkeys.enabled = *enabled;
+            Switch::new("global-hotkeys-enabled", settings.hotkeys.enabled)
+                .name("启用全局快捷键")
+                .on_change(setting_switch_listener(cx, |this, enabled, _, cx| {
+                    this.settings.hotkeys.enabled = enabled;
                     this.save(cx);
                     this.platform.apply_hotkeys();
                     cx.notify();
@@ -790,7 +722,7 @@ impl Desktop {
             let mut control = v_flex()
                 .gap_1()
                 .w_56()
-                .child(Input::new(&editor.input).small());
+                .child(Input::new(&editor.input).size(ControlSize::Sm));
             if let Some(message) = issue {
                 control = control.child(div().text_sm().text_color(theme_danger).child(message));
             }
@@ -808,11 +740,10 @@ impl Desktop {
             } else {
                 Some("请先修正标红的快捷键")
             },
-            Button::new("apply-hotkeys")
-                .outline()
-                .small()
+            Button::new("apply-hotkeys", "应用")
+                .variant(ButtonVariant::Outline)
+                .size(ControlSize::Sm)
                 .disabled(!hotkey_validation.is_empty())
-                .label("应用")
                 .on_click(cx.listener(|this, _, _, cx| {
                     let candidate = this
                         .preferences
@@ -824,15 +755,14 @@ impl Desktop {
         hotkey_rows.push(setting_row(
             "恢复快捷键默认值",
             None,
-            Button::new("reset-hotkeys")
-                .ghost()
-                .small()
-                .label("恢复默认值")
-                .on_click(cx.listener(|this, _, window, cx| {
+            Button::new("reset-hotkeys", "恢复默认值")
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .on_click(cx.listener(|this, _, _, cx| {
                     let mut defaults = this.settings.hotkeys.clone();
                     defaults.restore_defaults();
                     if this.apply_hotkey_preferences(defaults.clone(), cx) {
-                        this.replace_hotkey_drafts(&defaults, window, cx);
+                        this.replace_hotkey_drafts(&defaults, cx);
                     }
                 })),
             cx,
@@ -861,11 +791,10 @@ impl Desktop {
             vec![setting_row(
                 "使用系统代理",
                 Some("读取 HTTP_PROXY / HTTPS_PROXY"),
-                Switch::new("system-proxy")
-                    .accessibility_label("使用系统代理")
-                    .checked(settings.use_network_proxy)
-                    .on_change(cx.listener(|this, enabled, _, cx| {
-                        this.settings.use_network_proxy = *enabled;
+                Switch::new("system-proxy", settings.use_network_proxy)
+                    .name("使用系统代理")
+                    .on_change(setting_switch_listener(cx, |this, enabled, _, cx| {
+                        this.settings.use_network_proxy = enabled;
                         this.save(cx);
                         cx.notify();
                     })),
@@ -874,37 +803,39 @@ impl Desktop {
             cx,
         );
 
-        let mut update_control = h_flex().items_center().gap_3().child(
-            Button::new("check-updates")
-                .outline()
-                .small()
-                .disabled(self.preferences.update_checking)
-                .label(if self.preferences.update_checking {
+        let mut update_control = h_flex().gap_3().child(
+            Button::new(
+                "check-updates",
+                if self.preferences.update_checking {
                     "检查中…"
                 } else {
                     "检查更新"
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.preferences.update_checking {
-                        return;
-                    }
-                    this.preferences.update_checking = true;
-                    this.preferences.update_result = None;
-                    let use_proxy = this.settings.use_network_proxy;
-                    this.preferences._update_task = Some(cx.spawn(async move |this, cx| {
-                        let result = cx
-                            .background_spawn(async move {
-                                crate::update::check_latest_release(super::VERSION, use_proxy)
-                            })
-                            .await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.preferences.update_result = Some(result);
-                            this.preferences.update_checking = false;
-                            cx.notify();
-                        });
-                    }));
-                    cx.notify();
-                })),
+                },
+            )
+            .variant(ButtonVariant::Outline)
+            .size(ControlSize::Sm)
+            .disabled(self.preferences.update_checking)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.preferences.update_checking {
+                    return;
+                }
+                this.preferences.update_checking = true;
+                this.preferences.update_result = None;
+                let use_proxy = this.settings.use_network_proxy;
+                this.preferences._update_task = Some(cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_spawn(async move {
+                            crate::update::check_latest_release(super::VERSION, use_proxy)
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.preferences.update_result = Some(result);
+                        this.preferences.update_checking = false;
+                        cx.notify();
+                    });
+                }));
+                cx.notify();
+            })),
         );
         update_control = update_control.child(
             div()
@@ -922,10 +853,9 @@ impl Desktop {
             );
             if let Some(url) = result.release_url.clone() {
                 update_control = update_control.child(
-                    Button::new("open-release-page")
-                        .ghost()
-                        .small()
-                        .label("打开发布页")
+                    Button::new("open-release-page", "打开发布页")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 );
             }
@@ -937,61 +867,53 @@ impl Desktop {
             cx,
         );
 
-        div()
+        ScrollArea::new("preferences-scroll")
+            .vertical()
             .size_full()
-            .overflow_y_scrollbar()
             .bg(theme_background)
             .text_color(theme_foreground)
-            .px_6()
-            .py_5()
             .child(
-                v_flex()
-                    .gap_1()
-                    .mb_5()
-                    .child(div().text_2xl().child("设置"))
+                div()
+                    .w_full()
+                    .px_6()
+                    .py_5()
                     .child(
-                        div()
-                            .text_base()
-                            .text_color(theme_muted_foreground)
-                            .child("调整你的听歌习惯。更改后自动保存，无需额外确认。"),
+                        v_flex()
+                            .gap_1()
+                            .mb_5()
+                            .child(div().text_2xl().child("设置"))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(theme_muted_foreground)
+                                    .child("调整你的听歌习惯。更改后自动保存，无需额外确认。"),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_4()
+                            .child(appearance)
+                            .child(playback)
+                            .child(lyrics_section)
+                            .child(lyrics_appearance)
+                            .child(hotkeys)
+                            .child(network)
+                            .child(about),
                     ),
             )
-            .child(
-                v_flex()
-                    .gap_4()
-                    .child(setting_section(
-                        "外观",
-                        None,
-                        vec![setting_row(
-                            "深色主题",
-                            None,
-                            Switch::new("dark-theme")
-                                .accessibility_label("深色主题")
-                                .checked(appearance)
-                                .on_change(cx.listener(|this, enabled, _window, cx| {
-                                    this.settings.dark_theme = *enabled;
-                                    super::apply_brand_theme(
-                                        if *enabled {
-                                            ThemeMode::Dark
-                                        } else {
-                                            ThemeMode::Light
-                                        },
-                                        cx,
-                                    );
-                                    this.save(cx);
-                                    cx.notify();
-                                })),
-                            cx,
-                        )],
-                        cx,
-                    ))
-                    .child(playback)
-                    .child(lyrics_section)
-                    .child(lyrics_appearance)
-                    .child(hotkeys)
-                    .child(network)
-                    .child(about),
-            )
+    }
+}
+
+fn setting_switch_listener<F>(
+    cx: &Context<Desktop>,
+    handler: F,
+) -> impl Fn(bool, &mut Window, &mut App) + use<F>
+where
+    F: Fn(&mut Desktop, bool, &mut Window, &mut Context<Desktop>) + 'static,
+{
+    let desktop = cx.entity().downgrade();
+    move |checked, window, cx| {
+        let _ = desktop.update(cx, |this, cx| handler(this, checked, window, cx));
     }
 }
 
@@ -1000,22 +922,21 @@ fn setting_section(title: &str, hint: Option<&str>, rows: Vec<AnyElement>, cx: &
         .gap_1()
         .px_4()
         .py_3()
-        .bg(cx.theme().muted)
+        .bg(cx.theme().colors.sunken)
         .child(div().text_base().child(title.to_owned()));
     if let Some(hint) = hint {
         heading = heading.child(
             div()
                 .text_base()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.theme().colors.fg_muted)
                 .child(hint.to_owned()),
         );
     }
-    div()
-        .v_flex()
+    v_flex()
         .overflow_hidden()
         .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
+        .border_color(cx.theme().colors.border)
+        .rounded(cx.theme().radius(Radius::Md))
         .child(heading)
         .child(v_flex().px_4().children(rows))
         .into_any_element()
@@ -1036,17 +957,16 @@ fn setting_row(
         label_cell = label_cell.child(
             div()
                 .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.theme().colors.fg_muted)
                 .child(hint.to_owned()),
         );
     }
     h_flex()
-        .items_center()
         .justify_between()
         .gap_4()
         .py_3()
         .border_b_1()
-        .border_color(cx.theme().border)
+        .border_color(cx.theme().colors.border)
         .child(label_cell)
         .child(div().flex_shrink_0().child(control))
         .into_any_element()

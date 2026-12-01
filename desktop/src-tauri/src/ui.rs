@@ -3,20 +3,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, TitleBar,
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
-    h_flex,
-    input::{Input, InputState},
-    menu::{DropdownMenu as _, PopupMenuItem},
-    scroll::ScrollableElement,
-    slider::{Slider, SliderEvent, SliderState, SliderValue},
-    theme::{Colorize as _, Theme, ThemeMode},
-    v_flex,
+use ely_core::{
+    forms::{Input, InputEvent, Slider, TextInput},
+    layout::ScrollArea,
+    menus::{Menu, MenuItem},
+    primitives::{FocusScope, Icon, IconName},
+    shell::{WindowControls, drag_region},
+    theme::{ActiveTheme as _, ControlSize, IconSize},
 };
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use wcmusic_core::{OnlineSearchChannel, PlatformPlaylist, PlatformRanking, Track};
 
 use crate::lyrics::LyricLine;
@@ -25,147 +21,21 @@ use crate::source::{self, SourceView};
 use crate::state::AppState;
 use crate::{VERSION, online, playback};
 
+mod controls;
 mod overlay;
 mod platform;
 mod player;
 mod preferences;
+mod theme;
 
+use controls::{Button, ButtonStyle, h_flex, v_flex};
 use overlay::Overlay;
 pub(crate) use platform::Platform;
 use platform::PlatformEvent;
 use player::Player;
 use preferences::Preferences;
 
-pub(crate) fn apply_brand_theme(mode: ThemeMode, cx: &mut App) {
-    Theme::change(mode, None, cx);
-    Theme::update(cx, |theme| {
-        let dark = mode.is_dark();
-        let color = |value: &str| {
-            gpui_kit::Hsla::parse_hex(value).expect("WCMusic 主题色必须是有效的十六进制颜色")
-        };
-
-        let (
-            background,
-            foreground,
-            surface,
-            primary,
-            primary_foreground,
-            secondary,
-            secondary_foreground,
-            muted_foreground,
-            accent,
-            accent_foreground,
-            border,
-            input,
-            danger,
-        ) = if dark {
-            (
-                color("#171A1F"),
-                color("#E5E7EB"),
-                color("#20242A"),
-                color("#78A9CF"),
-                color("#10283B"),
-                color("#282D34"),
-                color("#E5E7EB"),
-                color("#A2A8B0"),
-                color("#293742"),
-                color("#DBECF8"),
-                color("#FFFFFF17"),
-                color("#FFFFFF21"),
-                color("#CB5A5A"),
-            )
-        } else {
-            (
-                color("#FFFFFF"),
-                color("#454A4F"),
-                color("#FFFFFF"),
-                color("#558DB6"),
-                color("#FFFFFF"),
-                color("#F1F3F5"),
-                color("#4F555A"),
-                color("#91969B"),
-                color("#E2EDF5"),
-                color("#346D96"),
-                color("#DCE2E7"),
-                color("#D6E3EC"),
-                color("#C44F4F"),
-            )
-        };
-
-        theme.background = background;
-        theme.foreground = foreground;
-        theme.popover = surface;
-        theme.popover_foreground = foreground;
-        theme.primary = primary;
-        theme.primary_hover = primary.lighten(if dark { 0.08 } else { 0.04 });
-        theme.primary_active = primary.darken(0.08);
-        theme.primary_foreground = primary_foreground;
-        theme.secondary = secondary;
-        theme.secondary_hover = if dark {
-            secondary.lighten(0.06)
-        } else {
-            secondary.darken(0.03)
-        };
-        theme.secondary_active = if dark {
-            secondary.lighten(0.1)
-        } else {
-            secondary.darken(0.06)
-        };
-        theme.secondary_foreground = secondary_foreground;
-        theme.accent = accent;
-        theme.accent_foreground = accent_foreground;
-        theme.muted = secondary;
-        theme.muted_foreground = muted_foreground;
-        theme.border = border;
-        theme.input = input;
-        theme.ring = primary.opacity(0.5);
-        theme.danger = danger;
-        theme.danger_hover = danger.lighten(0.05);
-        theme.danger_active = danger.darken(0.08);
-        theme.danger_foreground = color("#FFFFFF");
-        theme.button = secondary;
-        theme.button_hover = theme.secondary_hover;
-        theme.button_active = theme.secondary_active;
-        theme.button_foreground = secondary_foreground;
-        theme.button_primary = primary;
-        theme.button_primary_hover = theme.primary_hover;
-        theme.button_primary_active = theme.primary_active;
-        theme.button_primary_foreground = primary_foreground;
-        theme.colors.list = surface;
-        theme.list_hover = accent;
-        theme.list_active = accent;
-        theme.list_active_border = primary;
-        theme.sidebar = if dark {
-            color("#1B1E23")
-        } else {
-            color("#EAF1F6")
-        };
-        theme.sidebar_foreground = foreground;
-        theme.sidebar_accent = accent;
-        theme.sidebar_accent_foreground = accent_foreground;
-        theme.sidebar_primary = primary;
-        theme.sidebar_primary_foreground = primary_foreground;
-        theme.sidebar_border = border;
-        theme.title_bar = background;
-        theme.title_bar_border = border;
-        theme.status_bar = surface;
-        theme.status_bar_border = border;
-        theme.progress_bar = primary;
-        theme.slider_bar = primary;
-        theme.slider_thumb = primary;
-        theme.scrollbar_thumb = if dark {
-            muted_foreground.opacity(0.45)
-        } else {
-            muted_foreground.opacity(0.3)
-        };
-        theme.scrollbar_thumb_hover = muted_foreground.opacity(0.6);
-        theme.font_family = "MiSans".into();
-        theme.font_size = px(16.0);
-        theme.radius = px(4.0);
-        theme.radius_lg = px(6.0);
-        theme.shadow = false;
-    });
-}
+pub(crate) use theme::apply_brand_theme;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -192,12 +62,12 @@ impl Page {
 impl Page {
     fn icon(self) -> IconName {
         match self {
-            Self::Home => IconName::Music2,
+            Self::Home => IconName::Music,
             Self::Search => IconName::Search,
             Self::Rankings => IconName::ChartLine,
             Self::Favorites => IconName::Heart,
-            Self::Sources => IconName::Plug,
-            Self::NowPlaying => IconName::ListMusic,
+            Self::Sources => IconName::Puzzle,
+            Self::NowPlaying => IconName::List,
             Self::Settings => IconName::Settings,
         }
     }
@@ -211,7 +81,7 @@ pub(super) struct Desktop {
     player: Entity<Player>,
     preferences: Preferences,
     page: Page,
-    search_input: Entity<InputState>,
+    search_input: Entity<TextInput>,
     channel: OnlineSearchChannel,
     search_results: Vec<Track>,
     rankings: Vec<PlatformRanking>,
@@ -229,7 +99,9 @@ pub(super) struct Desktop {
     status: Option<String>,
     busy: bool,
     request_revision: u64,
-    seeking: bool,
+    focus: FocusHandle,
+    seek_dragging: bool,
+    seek_preview: Option<f64>,
     request: Option<Task<()>>,
     _player_subscription: Subscription,
     _platform_task: Task<()>,
@@ -237,11 +109,8 @@ pub(super) struct Desktop {
     overlay_revision: u64,
     overlay: Option<Overlay>,
     _input_subscription: Subscription,
+    _activation_subscription: Subscription,
     query_revision: u64,
-    progress: Entity<SliderState>,
-    _progress_subscription: Subscription,
-    volume: Entity<SliderState>,
-    _volume_subscription: Subscription,
 }
 
 impl Desktop {
@@ -253,92 +122,31 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Self {
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索歌曲、歌手或专辑"));
+            cx.new(|cx| TextInput::new(window, cx).placeholder("搜索歌曲、歌手或专辑"));
         let player = cx.new(|cx| Player::new(state.clone(), cx));
-        let volume_value = (player.read(cx).snapshot.volume * 100.0).round();
-        let volume = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(100.)
-                .default_value(volume_value)
-                .step(1.)
-        });
-        let progress = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(100.)
-                .default_value(0.)
-                .step(1.)
-        });
-        let player_subscription = cx.observe_in(&player, window, |this, player, window, cx| {
-            let (duration, position_ms, volume) = {
-                let player = player.read(cx);
-                let snapshot = &player.snapshot;
-                (
-                    snapshot
-                        .current
-                        .as_ref()
-                        .map(|track| track.duration_ms)
-                        .unwrap_or(0),
-                    snapshot.position_ms,
-                    snapshot.volume,
-                )
-            };
-            let value = SliderValue::Single(if duration == 0 {
-                0.0
-            } else {
-                position_ms as f32 * 100.0 / duration as f32
-            });
-            if !this.seeking {
-                this.progress.update(cx, |slider, cx| {
-                    if slider.value() != value {
-                        slider.set_value(value, window, cx);
-                    }
-                });
-            }
-            let volume_value = SliderValue::Single((volume * 100.0).round());
-            if this.volume.read(cx).value() != volume_value {
-                this.volume.update(cx, |slider, cx| {
-                    slider.set_value(volume_value, window, cx);
-                });
-            }
+        let player_subscription = cx.observe_in(&player, window, |_, _, _, cx| {
             cx.notify();
         });
         let input_subscription =
             cx.subscribe_in(&search_input, window, |this, _, event, _, cx| match event {
-                gpui_kit::component::input::InputEvent::Change => {
+                InputEvent::Changed => {
                     this.query_revision = this.query_revision.wrapping_add(1);
                     cx.notify();
                 }
-                gpui_kit::component::input::InputEvent::PressEnter { .. } => this.search(cx),
-                gpui_kit::component::input::InputEvent::Blur
-                | gpui_kit::component::input::InputEvent::Focus => {}
-            });
-        let progress_subscription = cx.subscribe_in(
-            &progress,
-            window,
-            |this, _, event: &SliderEvent, _, cx| match event {
-                SliderEvent::Change(_) => this.seeking = true,
-                SliderEvent::Release(value) => {
-                    this.seeking = false;
-                    this.player.update(cx, |player, cx| {
-                        let duration = player.track().map(|track| track.duration_ms).unwrap_or(0);
-                        let ratio = value.start().clamp(0.0, 100.0) / 100.0;
-                        player.seek((ratio * duration as f32) as u64, cx);
-                    });
-                    cx.notify();
-                }
-            },
-        );
-        let volume_subscription =
-            cx.subscribe_in(&volume, window, |this, _, event: &SliderEvent, _, cx| {
-                if let SliderEvent::Change(value) = event {
-                    this.player.update(cx, |player, cx| {
-                        player.set_volume(value.start() / 100.0, cx);
-                    });
-                }
+                InputEvent::Submit => this.search(cx),
+                InputEvent::Blur | InputEvent::Focus => {}
             });
         let preferences = Preferences::new(window, cx, &settings);
+        let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.seek_dragging = false;
+                let seek_cancelled = this.seek_preview.take().is_some();
+                let setting_cancelled = this.preferences.cancel_slider_drag();
+                if seek_cancelled || setting_cancelled {
+                    cx.notify();
+                }
+            }
+        });
         let main_window = window.window_handle();
         let platform_task = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -390,18 +198,17 @@ impl Desktop {
             busy: false,
             request: None,
             request_revision: 0,
-            seeking: false,
+            focus: cx.focus_handle(),
+            seek_dragging: false,
+            seek_preview: None,
             _player_subscription: player_subscription,
             _platform_task: platform_task,
             overlay: None,
             overlay_pending: false,
             overlay_revision: 0,
             _input_subscription: input_subscription,
+            _activation_subscription: activation_subscription,
             query_revision: 0,
-            progress,
-            _progress_subscription: progress_subscription,
-            volume,
-            _volume_subscription: volume_subscription,
         };
         app.refresh_sources(cx);
         app.load_playlists(false, cx);
@@ -505,15 +312,13 @@ impl Desktop {
     pub(super) fn persist_overlay_bounds(
         &mut self,
         bounds: Bounds<Pixels>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.settings.lyrics.window_x = Some(bounds.origin.x.as_f32());
         self.settings.lyrics.window_y = Some(bounds.origin.y.as_f32());
         self.settings.lyrics.window_width = bounds.size.width.as_f32();
         self.settings.lyrics.window_height = bounds.size.height.as_f32();
-        self.preferences
-            .sync_lyrics_height(bounds.size.height.as_f32(), window, cx);
         self.settings = self
             .state
             .update_settings(|settings| *settings = self.settings.clone());
@@ -577,10 +382,11 @@ impl Desktop {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        let query = self.search_input.read(cx).value().to_string();
+        let query = self.search_input.read(cx).text().to_string();
         if query.trim().is_empty() || self.busy {
             return;
         }
+        self.preferences.cancel_slider_drag();
         self.page = Page::Search;
         self.status = None;
         self.busy = true;
@@ -775,6 +581,7 @@ impl Desktop {
             return;
         }
         self.invalidate_request();
+        self.preferences.cancel_slider_drag();
         self.page = page;
         self.status = None;
         self.selected_playlist = None;
@@ -878,9 +685,7 @@ impl Desktop {
         match self.page {
             Page::Home => self.load_playlists(false, cx),
             Page::Rankings => self.load_rankings(cx),
-            Page::Search if !self.search_input.read(cx).value().trim().is_empty() => {
-                self.search(cx)
-            }
+            Page::Search if !self.search_input.read(cx).text().trim().is_empty() => self.search(cx),
             _ => cx.notify(),
         }
     }
@@ -971,9 +776,9 @@ impl Desktop {
             .h(px(64.))
             .items_center()
             .child(div().w(px(3.)).h(px(36.)).bg(if selected {
-                cx.theme().primary
+                cx.theme().colors.accent
             } else {
-                cx.theme().transparent
+                transparent_black()
             }))
             .child(
                 Button::new(label)
@@ -984,49 +789,45 @@ impl Desktop {
                     .justify_center()
                     .tooltip(label)
                     .custom(
-                        ButtonCustomVariant::new(cx)
+                        ButtonStyle::new(cx)
                             .color(if selected {
-                                cx.theme().accent
+                                cx.theme().colors.selection
                             } else {
-                                cx.theme().transparent
+                                transparent_black()
                             })
                             .foreground(if selected {
-                                cx.theme().accent_foreground
+                                theme::selected_text(cx.theme().is_dark())
                             } else {
-                                cx.theme().muted_foreground
+                                cx.theme().colors.fg_muted
                             })
-                            .hover(cx.theme().accent)
-                            .active(cx.theme().accent),
+                            .hover(cx.theme().colors.selection)
+                            .active(cx.theme().colors.selection),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx))),
             )
     }
 
     fn render_channel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected_channel = self.channel;
-        let desktop = cx.entity().downgrade();
-
+        let desktop = cx.weak_entity();
+        let menu = OnlineSearchChannel::ALL
+            .into_iter()
+            .fold(Menu::new(), |menu, channel| {
+                let desktop = desktop.clone();
+                menu.item(
+                    MenuItem::radio(channel.label(), channel == self.channel).on_click(
+                        move |_, cx| {
+                            let _ = desktop.update(cx, |this, cx| this.set_channel(channel, cx));
+                        },
+                    ),
+                )
+            });
         Button::new("channel-picker")
             .ghost()
             .small()
-            .label(selected_channel.label())
+            .label(self.channel.label())
             .icon(IconName::ChevronDown)
             .tooltip("选择音源")
-            .dropdown_menu(move |menu, _, _| {
-                OnlineSearchChannel::ALL
-                    .into_iter()
-                    .fold(menu, |menu, channel| {
-                        let desktop = desktop.clone();
-                        menu.item(
-                            PopupMenuItem::new(channel.label())
-                                .checked(channel == selected_channel)
-                                .on_click(move |_, _, cx| {
-                                    let _ = desktop
-                                        .update(cx, |this, cx| this.set_channel(channel, cx));
-                                }),
-                        )
-                    })
-            })
+            .menu(menu)
     }
 
     fn render_home(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1068,7 +869,7 @@ impl Desktop {
                                         .flex_shrink_0()
                                         .rounded(px(4.))
                                         .overflow_hidden()
-                                        .bg(cx.theme().secondary)
+                                        .bg(cx.theme().colors.sunken)
                                         .when_some(artwork, |view, path| {
                                             view.child(
                                                 img(path.as_ref().clone())
@@ -1078,9 +879,9 @@ impl Desktop {
                                         })
                                         .when(!has_artwork, |view| {
                                             view.items_center().justify_center().child(
-                                                Icon::new(IconName::Music2)
-                                                    .small()
-                                                    .text_color(cx.theme().muted_foreground),
+                                                Icon::new(IconName::Music)
+                                                    .size(IconSize::Sm)
+                                                    .color(cx.theme().colors.fg_muted),
                                             )
                                         }),
                                 )
@@ -1091,12 +892,16 @@ impl Desktop {
                                         .gap_1()
                                         .items_start()
                                         .child(
-                                            div().text_base().font_medium().truncate().child(title),
+                                            div()
+                                                .text_base()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .truncate()
+                                                .child(title),
                                         )
                                         .child(
                                             div()
                                                 .text_sm()
-                                                .text_color(cx.theme().muted_foreground)
+                                                .text_color(cx.theme().colors.fg_muted)
                                                 .truncate()
                                                 .child(if author.is_empty() {
                                                     channel.to_owned()
@@ -1107,7 +912,7 @@ impl Desktop {
                                         .child(
                                             div()
                                                 .text_sm()
-                                                .text_color(cx.theme().muted_foreground)
+                                                .text_color(cx.theme().colors.fg_muted)
                                                 .child(play_count),
                                         ),
                                 ),
@@ -1136,7 +941,12 @@ impl Desktop {
                     .h(px(28.))
                     .items_center()
                     .justify_between()
-                    .child(div().text_base().font_medium().child("平台热门歌单"))
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("平台热门歌单"),
+                    )
                     .child(
                         h_flex()
                             .items_center()
@@ -1163,7 +973,7 @@ impl Desktop {
                     div()
                         .py_4()
                         .text_base()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.theme().colors.fg_muted)
                         .child("正在加载推荐歌单…"),
                 )
             })
@@ -1172,7 +982,7 @@ impl Desktop {
                     div()
                         .py_4()
                         .text_base()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.theme().colors.fg_muted)
                         .child("暂时没有推荐歌单。"),
                 )
             })
@@ -1192,7 +1002,7 @@ impl Desktop {
             v_flex()
                 .gap_2()
                 .border_t_1()
-                .border_color(cx.theme().border)
+                .border_color(cx.theme().colors.border)
                 .pt_3()
                 .child(
                     h_flex()
@@ -1214,11 +1024,11 @@ impl Desktop {
                                         })
                                         .when(is_saved, |button| {
                                             button.custom(
-                                                ButtonCustomVariant::new(cx)
-                                                    .color(cx.theme().transparent)
-                                                    .foreground(cx.theme().primary)
-                                                    .hover(cx.theme().accent)
-                                                    .active(cx.theme().accent),
+                                                ButtonStyle::new(cx)
+                                                    .color(transparent_black())
+                                                    .foreground(cx.theme().colors.accent)
+                                                    .hover(cx.theme().colors.selection)
+                                                    .active(cx.theme().colors.selection),
                                             )
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1268,7 +1078,7 @@ impl Desktop {
                     .min_h_0()
                     .pr_2()
                     .border_r_1()
-                    .border_color(cx.theme().border)
+                    .border_color(cx.theme().colors.border)
                     .child(
                         Button::new("load-rankings")
                             .ghost()
@@ -1297,11 +1107,11 @@ impl Desktop {
                             .justify_start()
                             .when(active, |button| {
                                 button.custom(
-                                    ButtonCustomVariant::new(cx)
-                                        .color(cx.theme().accent)
-                                        .foreground(cx.theme().primary)
-                                        .hover(cx.theme().accent)
-                                        .active(cx.theme().accent),
+                                    ButtonStyle::new(cx)
+                                        .color(cx.theme().colors.selection)
+                                        .foreground(cx.theme().colors.accent)
+                                        .hover(cx.theme().colors.selection)
+                                        .active(cx.theme().colors.selection),
                                 )
                             })
                             .child(
@@ -1315,7 +1125,7 @@ impl Desktop {
                                             .flex_shrink_0()
                                             .rounded(px(4.))
                                             .overflow_hidden()
-                                            .bg(cx.theme().secondary)
+                                            .bg(cx.theme().colors.sunken)
                                             .when_some(artwork, |view, path| {
                                                 view.child(
                                                     img(path.as_ref().clone())
@@ -1326,8 +1136,8 @@ impl Desktop {
                                             .when(!has_artwork, |view| {
                                                 view.items_center().justify_center().child(
                                                     Icon::new(IconName::ChartLine)
-                                                        .small()
-                                                        .text_color(cx.theme().muted_foreground),
+                                                        .size(IconSize::Sm)
+                                                        .color(cx.theme().colors.fg_muted),
                                                 )
                                             }),
                                     )
@@ -1350,7 +1160,12 @@ impl Desktop {
                                 .h(px(38.))
                                 .items_center()
                                 .justify_between()
-                                .child(div().text_base().font_medium().child(ranking.name.clone()))
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(ranking.name.clone()),
+                                )
                                 .child(
                                     Button::new("play-ranking")
                                         .ghost()
@@ -1374,21 +1189,21 @@ impl Desktop {
                             div()
                                 .py_4()
                                 .text_base()
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(cx.theme().colors.fg_muted)
                                 .child("选择一个榜单查看歌曲。"),
                         )
                     }),
             )
     }
 
-    fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_search(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_2()
             .child(
                 h_flex().h(px(36.)).items_center().child(
                     div()
                         .text_base()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.theme().colors.fg_muted)
                         .child(if self.busy {
                             "正在搜索…".to_owned()
                         } else {
@@ -1402,7 +1217,7 @@ impl Desktop {
                     div()
                         .py_4()
                         .text_base()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.theme().colors.fg_muted)
                         .child("输入歌曲名、歌手或专辑进行搜索。"),
                 )
             })
@@ -1428,7 +1243,7 @@ impl Desktop {
                     .min_h_0()
                     .pr_2()
                     .border_r_1()
-                    .border_color(cx.theme().border)
+                    .border_color(cx.theme().colors.border)
                     .children(self.folders.iter().cloned().map(|folder| {
                         let active = &folder == selected;
                         Button::new(format!("folder-{folder}"))
@@ -1439,11 +1254,11 @@ impl Desktop {
                             .label(folder.clone())
                             .when(active, |button| {
                                 button.custom(
-                                    ButtonCustomVariant::new(cx)
-                                        .color(cx.theme().accent)
-                                        .foreground(cx.theme().primary)
-                                        .hover(cx.theme().accent)
-                                        .active(cx.theme().accent),
+                                    ButtonStyle::new(cx)
+                                        .color(cx.theme().colors.selection)
+                                        .foreground(cx.theme().colors.accent)
+                                        .hover(cx.theme().colors.selection)
+                                        .active(cx.theme().colors.selection),
                                 )
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1463,7 +1278,12 @@ impl Desktop {
                             .h(px(38.))
                             .items_center()
                             .justify_between()
-                            .child(div().text_base().font_medium().child(selected.clone()))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(selected.clone()),
+                            )
                             .when(!tracks.is_empty(), |view| {
                                 view.child(
                                     Button::new("play-folder")
@@ -1492,9 +1312,9 @@ impl Desktop {
                             .mt_3()
                             .pt_2()
                             .border_t_1()
-                            .border_color(cx.theme().border)
+                            .border_color(cx.theme().colors.border)
                             .text_base()
-                            .font_medium()
+                            .font_weight(FontWeight::MEDIUM)
                             .child("收藏的平台歌单"),
                     )
                     .children(self.settings.saved_playlists.iter().map(|saved| {
@@ -1517,7 +1337,7 @@ impl Desktop {
                                             .flex_shrink_0()
                                             .rounded(px(4.))
                                             .overflow_hidden()
-                                            .bg(cx.theme().secondary)
+                                            .bg(cx.theme().colors.sunken)
                                             .when_some(artwork, |view, path| {
                                                 view.child(
                                                     img(path.as_ref().clone())
@@ -1527,9 +1347,9 @@ impl Desktop {
                                             })
                                             .when(!has_artwork, |view| {
                                                 view.items_center().justify_center().child(
-                                                    Icon::new(IconName::Music2)
-                                                        .small()
-                                                        .text_color(cx.theme().muted_foreground),
+                                                    Icon::new(IconName::Music)
+                                                        .size(IconSize::Sm)
+                                                        .color(cx.theme().colors.fg_muted),
                                                 )
                                             }),
                                     )
@@ -1568,7 +1388,7 @@ impl Desktop {
                     .gap_2()
                     .p_3()
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(cx.theme().colors.border)
                     .child(div().child(name.clone()).child(if selected {
                         " · 当前使用"
                     } else {
@@ -1597,7 +1417,7 @@ impl Desktop {
             .child(
                 div()
                     .text_base()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.theme().colors.fg_muted)
                     .child("导入的音源仅保存在本次运行期间。"),
             )
     }
@@ -1631,7 +1451,7 @@ impl Desktop {
                             .child(
                                 div()
                                     .text_base()
-                                    .text_color(cx.theme().muted_foreground)
+                                    .text_color(cx.theme().colors.fg_muted)
                                     .child(track.artist.clone()),
                             )
                     })
@@ -1641,14 +1461,18 @@ impl Desktop {
                 this.child("正在解析歌曲并启动播放…")
             })
             .when_some(snapshot.error.as_ref(), |this, error| {
-                this.child(div().text_color(cx.theme().danger).child(error.clone()))
+                this.child(
+                    div()
+                        .text_color(cx.theme().colors.danger)
+                        .child(error.clone()),
+                )
             })
             .when(player.lyrics_loading, |this| this.child("正在加载歌词…"))
             .when_some(player.lyrics_error.as_ref(), |view, error| {
                 view.child(
                     div()
                         .text_base()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.theme().colors.fg_muted)
                         .child(format!("歌词加载失败：{error}")),
                 )
                 .child(
@@ -1674,7 +1498,9 @@ impl Desktop {
                     .items_center()
                     .gap_1()
                     .p_2()
-                    .when(active, |this| this.text_lg().text_color(cx.theme().primary))
+                    .when(active, |this| {
+                        this.text_lg().text_color(cx.theme().colors.accent)
+                    })
                     .child(
                         Button::new(format!("lyric-{time}"))
                             .label(label)
@@ -1690,7 +1516,7 @@ impl Desktop {
                         this.child(
                             div()
                                 .text_base()
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(cx.theme().colors.fg_muted)
                                 .child(text),
                         )
                     })
@@ -1726,12 +1552,12 @@ impl Desktop {
                     .gap_2()
                     .px_1()
                     .border_b_1()
-                    .border_color(cx.theme().border)
+                    .border_color(cx.theme().colors.border)
                     .child(
                         div()
                             .w(px(28.))
                             .text_sm()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(cx.theme().colors.fg_muted)
                             .child(format!("{:02}", index + 1)),
                     )
                     .child(
@@ -1759,7 +1585,7 @@ impl Desktop {
                                                 div()
                                                     .truncate()
                                                     .text_sm()
-                                                    .text_color(cx.theme().muted_foreground)
+                                                    .text_color(cx.theme().colors.fg_muted)
                                                     .child(artist),
                                             ),
                                     )
@@ -1768,7 +1594,7 @@ impl Desktop {
                                             .w(px(160.))
                                             .truncate()
                                             .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
+                                            .text_color(cx.theme().colors.fg_muted)
                                             .child(album),
                                     )
                                     .child(
@@ -1776,7 +1602,7 @@ impl Desktop {
                                             .w(px(44.))
                                             .text_right()
                                             .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
+                                            .text_color(cx.theme().colors.fg_muted)
                                             .child(format_time(duration)),
                                     ),
                             ),
@@ -1789,11 +1615,11 @@ impl Desktop {
                             .tooltip(if favorite { "取消收藏" } else { "收藏" })
                             .when(favorite, |button| {
                                 button.custom(
-                                    ButtonCustomVariant::new(cx)
-                                        .color(cx.theme().transparent)
-                                        .foreground(cx.theme().primary)
-                                        .hover(cx.theme().accent)
-                                        .active(cx.theme().accent),
+                                    ButtonStyle::new(cx)
+                                        .color(transparent_black())
+                                        .foreground(cx.theme().colors.accent)
+                                        .hover(cx.theme().colors.selection)
+                                        .active(cx.theme().colors.selection),
                                 )
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1803,6 +1629,20 @@ impl Desktop {
                     .into_any_element()
             })
             .collect()
+    }
+
+    fn finish_seek(&mut self, cx: &mut Context<Self>) {
+        self.seek_dragging = false;
+        if let Some(value) = self.seek_preview.take() {
+            self.player.update(cx, |player, cx| {
+                let duration = player.track().map_or(0, |track| track.duration_ms);
+                player.seek(
+                    (value.clamp(0.0, 100.0) * duration as f64 / 100.0) as u64,
+                    cx,
+                );
+            });
+            cx.notify();
+        }
     }
 
     fn render_player_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1829,7 +1669,7 @@ impl Desktop {
         let volume_icon = if snapshot.volume > 0.0 {
             IconName::Volume2
         } else {
-            IconName::VolumeOff
+            IconName::VolumeX
         };
         let mode = self.settings.playback_mode;
         let favorite = current.is_some_and(|track| {
@@ -1839,9 +1679,57 @@ impl Desktop {
                 .any(|saved| saved.matches(&self.favorite_folder, track))
         });
 
-        let audio_controls = cx.entity().downgrade();
-        let current_volume = snapshot.volume;
-        let spatial_audio_enabled = snapshot.spatial;
+        let mute = cx.weak_entity();
+        let lower = mute.clone();
+        let raise = mute.clone();
+        let spatial = mute.clone();
+        let audio_menu = Menu::new()
+            .item(
+                MenuItem::new(if snapshot.volume > 0.0 {
+                    "静音"
+                } else {
+                    "恢复音量"
+                })
+                .on_click(move |_, cx| {
+                    let _ = mute.update(cx, |this, cx| {
+                        this.player.update(cx, |player, cx| player.mute(cx));
+                    });
+                }),
+            )
+            .item(MenuItem::new("音量降低").on_click(move |_, cx| {
+                let _ = lower.update(cx, |this, cx| {
+                    this.player.update(cx, |player, cx| {
+                        player.set_volume(player.snapshot.volume - 0.05, cx);
+                    });
+                });
+            }))
+            .item(MenuItem::new("音量提高").on_click(move |_, cx| {
+                let _ = raise.update(cx, |this, cx| {
+                    this.player.update(cx, |player, cx| {
+                        player.set_volume(player.snapshot.volume + 0.05, cx);
+                    });
+                });
+            }))
+            .item(
+                MenuItem::check(
+                    if self.settings.spatial_audio_enabled {
+                        "关闭空间音效"
+                    } else {
+                        "开启空间音效"
+                    },
+                    self.settings.spatial_audio_enabled,
+                )
+                .on_click(move |_, cx| {
+                    let _ = spatial.update(cx, |this, cx| {
+                        this.settings.spatial_audio_enabled = !this.settings.spatial_audio_enabled;
+                        let enabled = this.settings.spatial_audio_enabled;
+                        let strength = this.settings.spatial_audio_strength;
+                        this.player
+                            .update(cx, |player, _| player.set_spatial(enabled, strength));
+                        this.save(cx);
+                    });
+                }),
+            );
 
         h_flex()
             .w_full()
@@ -1849,8 +1737,8 @@ impl Desktop {
             .items_center()
             .gap_3()
             .border_t_1()
-            .border_color(cx.theme().border.opacity(0.7))
-            .bg(cx.theme().background)
+            .border_color(cx.theme().colors.border.opacity(0.7))
+            .bg(cx.theme().colors.bg)
             .px_3()
             .child(
                 Button::new("current-track")
@@ -1867,7 +1755,7 @@ impl Desktop {
                             .flex_shrink_0()
                             .rounded(px(4.))
                             .overflow_hidden()
-                            .bg(cx.theme().muted)
+                            .bg(cx.theme().colors.sunken)
                             .when_some(artwork, |view, path| {
                                 view.child(
                                     img(path.as_ref().clone())
@@ -1878,8 +1766,8 @@ impl Desktop {
                             .when(player.artwork.is_none(), |view| {
                                 view.items_center().justify_center().child(
                                     Icon::new(IconName::Music)
-                                        .small()
-                                        .text_color(cx.theme().muted_foreground),
+                                        .size(IconSize::Sm)
+                                        .color(cx.theme().colors.fg_muted),
                                 )
                             }),
                     )
@@ -1891,14 +1779,14 @@ impl Desktop {
                                 div()
                                     .truncate()
                                     .text_base()
-                                    .font_medium()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .child(track_title),
                             )
                             .child(
                                 div()
                                     .truncate()
                                     .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
+                                    .text_color(cx.theme().colors.fg_muted)
                                     .child(track_subtitle),
                             ),
                     ),
@@ -1915,20 +1803,64 @@ impl Desktop {
                             .w(px(40.))
                             .text_right()
                             .text_sm()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(cx.theme().colors.fg_muted)
                             .child(format_time(position)),
                     )
                     .child(
-                        Slider::new(&self.progress)
+                        div()
+                            .id("seek-gesture")
                             .flex_1()
-                            .accessibility_label("播放进度")
-                            .disabled(duration == 0),
+                            .min_w_0()
+                            .capture_any_mouse_down(cx.listener(
+                                |this, event: &MouseDownEvent, _, _| {
+                                    if event.button == MouseButton::Left {
+                                        this.seek_dragging = true;
+                                    }
+                                },
+                            ))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.finish_seek(cx)),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.finish_seek(cx)),
+                            )
+                            .child(
+                                Slider::new(
+                                    "progress",
+                                    self.seek_preview.unwrap_or_else(|| {
+                                        if duration == 0 {
+                                            0.0
+                                        } else {
+                                            position as f64 * 100.0 / duration as f64
+                                        }
+                                    }),
+                                )
+                                .label("播放进度")
+                                .range(0.0, 100.0)
+                                .step(1.0)
+                                .disabled(duration == 0)
+                                .on_change({
+                                    let owner = cx.weak_entity();
+                                    move |value, _, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.seek_preview = Some(value);
+                                            if this.seek_dragging {
+                                                cx.notify();
+                                            } else {
+                                                this.finish_seek(cx);
+                                            }
+                                        });
+                                    }
+                                }),
+                            ),
                     )
                     .child(
                         div()
                             .w(px(40.))
                             .text_sm()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(cx.theme().colors.fg_muted)
                             .child(format_time(duration)),
                     ),
             )
@@ -1946,11 +1878,11 @@ impl Desktop {
                             .disabled(current.is_none())
                             .when(favorite, |button| {
                                 button.custom(
-                                    ButtonCustomVariant::new(cx)
-                                        .color(cx.theme().transparent)
-                                        .foreground(cx.theme().primary)
-                                        .hover(cx.theme().accent)
-                                        .active(cx.theme().accent),
+                                    ButtonStyle::new(cx)
+                                        .color(transparent_black())
+                                        .foreground(cx.theme().colors.accent)
+                                        .hover(cx.theme().colors.selection)
+                                        .active(cx.theme().colors.selection),
                                 )
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1976,69 +1908,23 @@ impl Desktop {
                             .small()
                             .icon(volume_icon)
                             .tooltip("音量与音效")
-                            .dropdown_menu(move |menu, _, _| {
-                                let mute_target = audio_controls.clone();
-                                let lower_target = audio_controls.clone();
-                                let raise_target = audio_controls.clone();
-                                let spatial_target = audio_controls.clone();
-                                menu.item(
-                                    PopupMenuItem::new(if current_volume > 0.0 {
-                                        "静音"
-                                    } else {
-                                        "恢复音量"
-                                    })
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            let _ = mute_target.update(cx, |this, cx| {
-                                                this.player
-                                                    .update(cx, |player, cx| player.mute(cx));
-                                            });
-                                        },
-                                    ),
-                                )
-                                .item(PopupMenuItem::new("音量降低").on_click(move |_, _, cx| {
-                                    let _ = lower_target.update(cx, |this, cx| {
-                                        this.player.update(cx, |player, cx| {
-                                            player.set_volume(player.snapshot.volume - 0.05, cx)
-                                        });
-                                    });
-                                }))
-                                .item(PopupMenuItem::new("音量提高").on_click(move |_, _, cx| {
-                                    let _ = raise_target.update(cx, |this, cx| {
-                                        this.player.update(cx, |player, cx| {
-                                            player.set_volume(player.snapshot.volume + 0.05, cx)
-                                        });
-                                    });
-                                }))
-                                .item(
-                                    PopupMenuItem::new(if spatial_audio_enabled {
-                                        "关闭空间音效"
-                                    } else {
-                                        "开启空间音效"
-                                    })
-                                    .checked(spatial_audio_enabled)
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            let _ = spatial_target.update(cx, |this, cx| {
-                                                this.settings.spatial_audio_enabled =
-                                                    !this.settings.spatial_audio_enabled;
-                                                let enabled = this.settings.spatial_audio_enabled;
-                                                let strength = this.settings.spatial_audio_strength;
-                                                this.player.update(cx, |player, _| {
-                                                    player.set_spatial(enabled, strength)
-                                                });
-                                                this.save(cx);
-                                            });
-                                        },
-                                    ),
-                                )
-                            }),
+                            .menu(audio_menu),
                     )
                     .child(
-                        Slider::new(&self.volume)
-                            .w_16()
-                            .flex_shrink_0()
-                            .accessibility_label("音量"),
+                        div().w_16().flex_shrink_0().child(
+                            Slider::new("volume", (snapshot.volume * 100.0).round().into())
+                                .label("音量")
+                                .range(0.0, 100.0)
+                                .step(1.0)
+                                .on_change({
+                                    let player = self.player.clone();
+                                    move |value, _, cx| {
+                                        player.update(cx, |player, cx| {
+                                            player.set_volume(value as f32 / 100.0, cx)
+                                        });
+                                    }
+                                }),
+                        ),
                     )
                     .child(
                         Button::new("mode")
@@ -2070,11 +1956,11 @@ impl Desktop {
                             .icon(play_icon)
                             .tooltip(if snapshot.playing { "暂停" } else { "播放" })
                             .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .color(cx.theme().transparent)
-                                    .foreground(cx.theme().primary)
-                                    .hover(cx.theme().accent)
-                                    .active(cx.theme().accent),
+                                ButtonStyle::new(cx)
+                                    .color(transparent_black())
+                                    .foreground(cx.theme().colors.accent)
+                                    .hover(cx.theme().colors.selection)
+                                    .active(cx.theme().colors.selection),
                             )
                             .disabled(current.is_none())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2095,10 +1981,10 @@ impl Desktop {
                     ),
             )
     }
-    fn render_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match self.page {
             Page::Home => self.render_home(cx).into_any_element(),
-            Page::Search => self.render_search(cx).into_any_element(),
+            Page::Search => self.render_search(window, cx).into_any_element(),
             Page::Rankings => self.render_rankings(cx).into_any_element(),
             Page::Favorites => self.render_favorites(cx).into_any_element(),
             Page::Sources => self.render_sources(cx).into_any_element(),
@@ -2115,12 +2001,13 @@ impl Desktop {
                         .px_4()
                         .py_1()
                         .text_sm()
-                        .text_color(cx.theme().danger)
+                        .text_color(cx.theme().colors.danger)
                         .child(status.clone()),
                 )
             })
             .child(
-                v_flex()
+                ScrollArea::new("page-scroll")
+                    .vertical()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
@@ -2131,80 +2018,95 @@ impl Desktop {
                         px(10.)
                     })
                     .pb(px(10.))
-                    .overflow_y_scrollbar()
                     .child(page),
             )
     }
 }
 
 impl Render for Desktop {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut page_buttons = Vec::with_capacity(Page::NAV.len());
         for &(page, label) in &Page::NAV {
             page_buttons.push(self.page_button(page, label, cx).into_any_element());
         }
 
-        v_flex()
+        FocusScope::new(&self.focus)
+            .root()
+            .flex()
+            .flex_col()
             .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
+            .font_family(theme::FONT)
+            .bg(cx.theme().colors.bg)
+            .text_color(cx.theme().colors.fg)
             .child(
-                TitleBar::new().bg(cx.theme().background).px_0().child(
-                    h_flex()
-                        .w_full()
-                        .h_full()
-                        .items_center()
-                        .child(
-                            div()
-                                .w(px(72.))
-                                .h_full()
-                                .items_center()
-                                .justify_center()
-                                .bg(cx.theme().sidebar)
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(cx.theme().primary)
-                                        .child("W C"),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .items_center()
-                                .justify_between()
-                                .gap_3()
-                                .px_3()
-                                .child(
-                                    h_flex()
-                                        .w(px(340.))
-                                        .h(px(28.))
-                                        .items_center()
-                                        .gap_1()
-                                        .rounded(px(4.))
-                                        .bg(cx.theme().input)
-                                        .px_1()
-                                        .child(Input::new(&self.search_input).flex_1())
-                                        .child(
-                                            Button::new("search")
-                                                .ghost()
-                                                .small()
-                                                .icon(IconName::Search)
-                                                .tooltip(if self.busy {
-                                                    "正在搜索"
-                                                } else {
-                                                    "搜索"
-                                                })
-                                                .on_click(
-                                                    cx.listener(|this, _, _, cx| this.search(cx)),
+                drag_region("main-title-bar", window, cx)
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .h(px(34.))
+                    .bg(cx.theme().colors.bg)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .h_full()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(72.))
+                                    .h_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(theme::sidebar(cx.theme().is_dark()))
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(cx.theme().colors.accent)
+                                            .child("W C"),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .px_3()
+                                    .child(
+                                        h_flex()
+                                            .w(px(340.))
+                                            .h(px(28.))
+                                            .items_center()
+                                            .gap_1()
+                                            .rounded(px(4.))
+                                            .bg(cx.theme().colors.border_strong)
+                                            .px_1()
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    Input::new(&self.search_input)
+                                                        .size(ControlSize::Sm),
                                                 ),
-                                        ),
-                                ),
-                        ),
-                ),
+                                            )
+                                            .child(
+                                                Button::new("search")
+                                                    .ghost()
+                                                    .small()
+                                                    .icon(IconName::Search)
+                                                    .tooltip(if self.busy {
+                                                        "正在搜索"
+                                                    } else {
+                                                        "搜索"
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.search(cx)
+                                                    })),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(WindowControls::new("main-window-controls")),
             )
             .child(
                 h_flex()
@@ -2216,12 +2118,12 @@ impl Render for Desktop {
                             .w(px(72.))
                             .h_full()
                             .items_center()
-                            .bg(cx.theme().sidebar)
+                            .bg(theme::sidebar(cx.theme().is_dark()))
                             .child(div().w_full().h(px(4.)))
                             .children(page_buttons)
                             .child(div().flex_1().min_h_0()),
                     )
-                    .child(self.render_content(cx)),
+                    .child(self.render_content(window, cx)),
             )
             .child(self.render_player_bar(cx))
     }

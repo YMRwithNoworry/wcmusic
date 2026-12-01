@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::*;
+use gpui::*;
 use wcmusic_core::Track;
 
 use crate::lyrics::{self, LyricLine};

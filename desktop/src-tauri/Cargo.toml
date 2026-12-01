@@ -2,7 +2,7 @@
 name = "wcmusic-desktop"
 version = "1.2.100"
 edition = "2024"
-description = "WCMusic 桌面端（GPUI Kit）"
+description = "WCMusic 桌面端（Ely GPUI）"
 license = "MIT"
 publish = false
 
@@ -10,7 +10,9 @@ publish = false
 name = "wcmusic_desktop_lib"
 
 [dependencies]
-gpui-kit = "=0.11.0"
+ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "c18b716abe8314c1a6622b301a7a47189c3c8ba9" }
+gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15" }
 base64 = "0.22"
 fastrand = "2"
 serde = { version = "1", features = ["derive"] }

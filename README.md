@@ -1,10 +1,10 @@
 # WCMusic
 
-WCMusic 是面向 Windows 与 Android 的音乐播放器。Windows 桌面端使用 Rust + GPUI Kit 原生客户端，Android 使用 Flutter；Rust 核心负责曲库数据、歌单解析和洛雪自定义音源的 QuickJS 初始化校验。
+WCMusic 是面向 Windows 与 Android 的音乐播放器。Windows 桌面端使用 Rust + Ely GPUI Components 原生客户端，Android 使用 Flutter；Rust 核心负责曲库数据、歌单解析和洛雪自定义音源的 QuickJS 初始化校验。
 
 ## Windows 桌面客户端
 
-Windows 桌面端是原生 Rust + GPUI Kit 应用，直接复用 `native/wcmusic_core`，不依赖 Tauri 或 Web 前端工具链。开发构建需要 Rust stable、Visual Studio 2022 C++ 桌面开发组件、Windows SDK 与 CMake。
+Windows 桌面端是原生 Rust + Ely GPUI Components 应用，直接复用 `native/wcmusic_core`，不依赖 Tauri 或 Web 前端工具链。开发构建需要 Rust 1.100.1 或更新版本、Visual Studio 2022 C++ 桌面开发组件和 Windows SDK。
 
 ```text
 nu build_desktop.nu
@@ -14,7 +14,7 @@ nu build_desktop.nu
 
 ## 桌面歌词
 
-桌面歌词由 Windows GPUI Kit 原生客户端绘制，歌词解析与排版计算位于 `desktop/src-tauri/src/lyrics.rs`，窗口保持置顶、无边框和透明，并按 LX Music 的交互实现：
+桌面歌词由 Windows Ely GPUI Components 原生客户端绘制，歌词解析与排版计算位于 `desktop/src-tauri/src/lyrics.rs`，窗口保持置顶、无边框和透明，并按 LX Music 的交互实现：
 
 - 无边框透明窗口只画歌词：当前行居中放大，已播放部分逐字填充高亮色，上一行与下一行以更小字号淡出，靠近窗口边缘继续减弱
 - 文字描边保证在浅色壁纸上同样清晰，可选上下滚动、缩放或直接切换三种歌词动画
@@ -58,7 +58,7 @@ nu build_desktop.nu
 ## 工具链
 
 - Flutter 3.44.8 / Dart 3.12.2（Android）
-- Rust stable（Windows GPUI 桌面端）
+- Rust 1.100.1（Windows Ely GPUI 桌面端）
 - GraalVM JDK 25（本地默认 Java 工具链）
 - OpenJDK 21（Android 打包的 `JdkImageTransform`）
 - Android SDK 36、Build Tools 36、NDK 28.2
@@ -85,7 +85,7 @@ $env.JAVA_HOME = "D:/MC/jdk/jdk-21.0.2"
 flutter build apk --release --target-platform android-arm64
 ```
 
-Windows 桌面端发布可执行文件为 `desktop/src-tauri/target/release/wcmusic-desktop.exe`，使用 `nu build_desktop.nu` 构建；构建版本由 `build.rs` 从根目录 `pubspec.yaml` 读取。
+Windows 桌面端发布可执行文件为 `desktop/src-tauri/target/release/wcmusic-desktop.exe`，使用 `nu build_desktop.nu` 构建。脚本默认使用 Rust 1.100.1，可通过 `WCMUSIC_CARGO_TOOLCHAIN` 覆盖；构建版本由 `build.rs` 从根目录 `pubspec.yaml` 读取。
 
 自动发布由 [Release 工作流](.github/workflows/release.yml) 完成：普通分支推送 → 递增 `pubspec.yaml` 版本并锁定源码提交 → Windows 原生 GPUI / Android Flutter 构建 → GitHub Release → 同步官网版本、下载链接与日志 → 部署 https://wcmusic.pages.dev/。机器人写回的提交带 `[skip ci]`，避免重复构建。发布任务要求 Windows 和 Android 均构建成功；任一失败都不会发布，也不会回退到旧 APK。
 
@@ -105,6 +105,6 @@ GitHub 发布使用内置 `GITHUB_TOKEN`，无需另配 GitHub Token。手动运
 lib/data/       平台服务与 Repository 实现
 lib/domain/     领域模型和 Repository 接口
 lib/ui/         主题、ViewModel、功能页面和组件
-desktop/src-tauri/ 原生 GPUI Kit Windows 客户端
+desktop/src-tauri/ 原生 Ely GPUI Windows 客户端
 native/         Rust 曲库、SQLite、歌单和音源运行时
 ```

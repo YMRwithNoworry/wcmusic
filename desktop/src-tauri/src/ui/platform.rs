@@ -1,6 +1,6 @@
 use std::sync::{Arc, mpsc};
 
-use gpui_kit::{App, Window};
+use gpui::{App, Window};
 
 use crate::hotkey::{HotKeyAction, HotKeyService};
 use crate::state::AppState;

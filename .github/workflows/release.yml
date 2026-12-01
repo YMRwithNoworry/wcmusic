@@ -85,7 +85,9 @@ jobs:
           flutter-version: "3.44.8"
           channel: stable
           cache: true
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri

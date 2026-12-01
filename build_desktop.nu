@@ -1,7 +1,7 @@
 #!/usr/bin/env nu
 
-# Build the native GPUI Kit Windows client. Requires CMake, MSVC and the Windows SDK.
-print "Building WCMusic GPUI desktop client..."
+# Build the native Ely GPUI Components Windows client. Requires MSVC and the Windows SDK.
+print "Building WCMusic Ely GPUI desktop client..."
 
 let installed_cargo = ($env.USERPROFILE | path join ".cargo" "bin" "cargo.exe")
 let cargo = (which cargo | get path.0? | default $installed_cargo)
@@ -20,7 +20,7 @@ let jobs = (if "WCMUSIC_BUILD_JOBS" in $env {
 let toolchain = (if "WCMUSIC_CARGO_TOOLCHAIN" in $env {
     $env.WCMUSIC_CARGO_TOOLCHAIN
 } else {
-    ""
+    "1.100.1"
 })
 
 let toolchain_arg = (if $toolchain == "" { [] } else { [$"+($toolchain)"] })
@@ -32,7 +32,7 @@ let result = (do {
 if $result.exit_code != 0 {
     print $result.stdout
     print $result.stderr
-    print "GPUI build failed. Check the Rust MSVC toolchain, Windows SDK and CMake."
+    print "Ely GPUI build failed. Check Rust 1.100.1+, the MSVC toolchain and the Windows SDK."
     exit $result.exit_code
 }
 
@@ -43,5 +43,5 @@ if not ($executable | path exists) {
 }
 
 let file_info = (ls $executable | get 0)
-print $"GPUI desktop client ready: ($executable)"
+print $"Ely GPUI desktop client ready: ($executable)"
 print $"Size: ($file_info.size)"

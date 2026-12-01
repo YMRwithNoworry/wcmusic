@@ -2,12 +2,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::{
-    IconName, Sizable as _,
-    button::{Button, ButtonVariants as _},
-};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use ely_core::{buttons::IconButton, primitives::IconName, theme::ControlSize};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 #[cfg(windows)]
 use raw_window_handle::HasWindowHandle;
 
@@ -17,7 +14,7 @@ use super::{Desktop, Player};
 
 #[derive(Clone)]
 pub(super) struct Overlay {
-    window: AnyWindowHandle,
+    window: WindowHandle<OverlayView>,
     view: Entity<OverlayView>,
     player: Entity<Player>,
     native_handle: isize,
@@ -55,29 +52,33 @@ impl Overlay {
         let player_for_view = player.clone();
         let initial_style = style.clone();
         let initially_paused = !player.read(cx).snapshot.playing;
-        let (window, view) = gpui_kit::open_window(options, cx, move |window, cx| {
-            let result = native_handle(window).and_then(|handle| {
-                set_native_style(handle, &initial_style, initially_paused)?;
-                Ok(handle)
-            });
-            *native_window_for_build.borrow_mut() = Some(result);
-            window.set_background_appearance(WindowBackgroundAppearance::Transparent);
-            window.on_window_should_close(cx, move |_, cx| {
-                let owner = owner_for_close.clone();
-                cx.defer(move |cx| {
-                    if let Some(desktop) = owner.upgrade() {
-                        if let Some(window) = desktop.read(cx).main_window().downcast::<Desktop>() {
-                            let _ = window.update(cx, |desktop, window, cx| {
-                                desktop.set_lyrics_enabled(false, window, cx);
-                            });
-                        }
-                    }
+        let window = cx
+            .open_window(options, move |window, cx| {
+                let result = native_handle(window).and_then(|handle| {
+                    set_native_style(handle, &initial_style, initially_paused)?;
+                    Ok(handle)
                 });
-                true
-            });
-            cx.new(|cx| OverlayView::new(owner, player_for_view, initial_style, window, cx))
-        })
-        .map_err(|error| error.to_string())?;
+                *native_window_for_build.borrow_mut() = Some(result);
+                window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+                window.on_window_should_close(cx, move |_, cx| {
+                    let owner = owner_for_close.clone();
+                    cx.defer(move |cx| {
+                        if let Some(desktop) = owner.upgrade() {
+                            if let Some(window) =
+                                desktop.read(cx).main_window().downcast::<Desktop>()
+                            {
+                                let _ = window.update(cx, |desktop, window, cx| {
+                                    desktop.set_lyrics_enabled(false, window, cx);
+                                });
+                            }
+                        }
+                    });
+                    true
+                });
+                cx.new(|cx| OverlayView::new(owner, player_for_view, initial_style, window, cx))
+            })
+            .map_err(|error| error.to_string())?;
+        let view = window.entity(cx).map_err(|error| error.to_string())?;
         let native_handle = match native_window.borrow_mut().take() {
             Some(Ok(handle)) => handle,
             Some(Err(error)) => {
@@ -368,11 +369,8 @@ impl Render for OverlayView {
         }
         let drawing = self.drawing(Instant::now(), cx);
         let close = (!self.style.locked).then(|| {
-            Button::new("lyrics-close")
-                .small()
-                .ghost()
-                .icon(IconName::Close)
-                .accessibility_label("关闭桌面歌词")
+            IconButton::new("lyrics-close", IconName::X)
+                .size(ControlSize::Sm)
                 .tooltip("关闭桌面歌词")
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
         });
