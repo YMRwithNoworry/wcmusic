@@ -386,8 +386,7 @@ impl Desktop {
         if query.trim().is_empty() || self.busy {
             return;
         }
-        self.preferences.cancel_slider_drag();
-        self.page = Page::Search;
+        self.set_page(Page::Search, cx);
         self.status = None;
         self.busy = true;
         let channel = self.channel;
@@ -567,13 +566,14 @@ impl Desktop {
                 if request_revision == this.request_revision {
                     match result {
                         Ok(items) => this.playlist_tracks = items,
-                        Err(error) => this.status = Some(error),
+                        Err(error) => this.status = Some(format!("加载歌单失败：{error}")),
                     }
                     this.busy = false;
                     cx.notify();
                 }
             });
         }));
+        cx.notify();
     }
 
     fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -986,11 +986,13 @@ impl Desktop {
                         .child("暂时没有推荐歌单。"),
                 )
             })
-            .children(self.render_playlist_detail(cx))
     }
 
-    fn render_playlist_detail(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let playlist = self.selected_playlist.as_ref()?;
+    fn render_playlist_detail(
+        &self,
+        playlist: &PlatformPlaylist,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tracks = &self.playlist_tracks;
         let save_playlist = playlist.clone();
         let is_saved = self
@@ -998,71 +1000,77 @@ impl Desktop {
             .saved_playlists
             .iter()
             .any(|saved| saved.matches(playlist));
-        Some(
-            v_flex()
-                .gap_2()
-                .border_t_1()
-                .border_color(cx.theme().colors.border)
-                .pt_3()
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .child(playlist.name.clone())
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("save-playlist")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Heart)
-                                        .tooltip(if is_saved {
-                                            "取消收藏歌单"
-                                        } else {
-                                            "收藏歌单"
-                                        })
-                                        .when(is_saved, |button| {
-                                            button.custom(
-                                                ButtonStyle::new(cx)
-                                                    .color(transparent_black())
-                                                    .foreground(cx.theme().colors.accent)
-                                                    .hover(cx.theme().colors.selection)
-                                                    .active(cx.theme().colors.selection),
-                                            )
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_playlist(save_playlist.clone(), cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("close-playlist")
-                                        .ghost()
-                                        .label("返回歌单")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.invalidate_request();
-                                            this.selected_playlist = None;
-                                            this.playlist_tracks.clear();
-                                            this.status = None;
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
-                )
-                .when(self.busy, |view| view.child("正在加载歌单…"))
-                .when(
-                    !self.busy && tracks.is_empty() && self.status.is_none(),
-                    |view| view.child("歌单暂无歌曲"),
-                )
-                .when(!tracks.is_empty(), |view| {
-                    view.child(Button::new("play-playlist").label("播放全部").on_click(
-                        cx.listener(|this, _, _, cx| {
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_lg()
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(playlist.name.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("save-playlist")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Heart)
+                                    .tooltip(if is_saved {
+                                        "取消收藏歌单"
+                                    } else {
+                                        "收藏歌单"
+                                    })
+                                    .when(is_saved, |button| {
+                                        button.custom(
+                                            ButtonStyle::new(cx)
+                                                .color(transparent_black())
+                                                .foreground(cx.theme().colors.accent)
+                                                .hover(cx.theme().colors.selection)
+                                                .active(cx.theme().colors.selection),
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_playlist(save_playlist.clone(), cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("close-playlist")
+                                    .ghost()
+                                    .label("返回歌单")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.invalidate_request();
+                                        this.selected_playlist = None;
+                                        this.playlist_tracks.clear();
+                                        this.status = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .when(self.busy, |view| view.child("正在加载歌单…"))
+            .when(
+                !self.busy && tracks.is_empty() && self.status.is_none(),
+                |view| view.child("歌单暂无歌曲"),
+            )
+            .when(!tracks.is_empty(), |view| {
+                view.child(
+                    Button::new("play-playlist")
+                        .label("播放全部")
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.play_tracks(this.playlist_tracks.clone().into(), 0, cx)
-                        }),
-                    ))
-                    .children(self.track_rows(tracks, "playlist", cx))
-                }),
-        )
+                        })),
+                )
+                .children(self.track_rows(tracks, "playlist", cx))
+            })
     }
 
     fn render_rankings(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1102,7 +1110,8 @@ impl Desktop {
                         let name = ranking.name.clone();
                         Button::new(format!("ranking-{}", ranking.id))
                             .ghost()
-                            .small()
+                            .h(px(52.))
+                            .flex_shrink_0()
                             .w_full()
                             .justify_start()
                             .when(active, |button| {
@@ -1248,7 +1257,9 @@ impl Desktop {
                         let active = &folder == selected;
                         Button::new(format!("folder-{folder}"))
                             .ghost()
-                            .small()
+                            .large()
+                            .flex_shrink_0()
+                            .text_size(px(16.))
                             .w_full()
                             .justify_start()
                             .label(folder.clone())
@@ -1323,7 +1334,8 @@ impl Desktop {
                         let has_artwork = artwork.is_some();
                         Button::new(format!("saved-playlist-{}", playlist.id))
                             .ghost()
-                            .small()
+                            .h(px(52.))
+                            .flex_shrink_0()
                             .w_full()
                             .justify_start()
                             .child(
@@ -1362,8 +1374,7 @@ impl Desktop {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_playlist(playlist.clone(), cx)
                             }))
-                    }))
-                    .children(self.render_playlist_detail(cx)),
+                    })),
             )
     }
 
@@ -1982,14 +1993,22 @@ impl Desktop {
             )
     }
     fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = match self.page {
-            Page::Home => self.render_home(cx).into_any_element(),
-            Page::Search => self.render_search(window, cx).into_any_element(),
-            Page::Rankings => self.render_rankings(cx).into_any_element(),
-            Page::Favorites => self.render_favorites(cx).into_any_element(),
-            Page::Sources => self.render_sources(cx).into_any_element(),
-            Page::NowPlaying => self.render_now_playing(cx).into_any_element(),
-            Page::Settings => self.render_preferences(cx).into_any_element(),
+        let (scroll_id, page) = if let Some(playlist) = &self.selected_playlist {
+            (
+                "playlist-detail-scroll",
+                self.render_playlist_detail(playlist, cx).into_any_element(),
+            )
+        } else {
+            let page = match self.page {
+                Page::Home => self.render_home(cx).into_any_element(),
+                Page::Search => self.render_search(window, cx).into_any_element(),
+                Page::Rankings => self.render_rankings(cx).into_any_element(),
+                Page::Favorites => self.render_favorites(cx).into_any_element(),
+                Page::Sources => self.render_sources(cx).into_any_element(),
+                Page::NowPlaying => self.render_now_playing(cx).into_any_element(),
+                Page::Settings => self.render_preferences(cx).into_any_element(),
+            };
+            ("page-scroll", page)
         };
         v_flex()
             .flex_1()
@@ -2006,17 +2025,19 @@ impl Desktop {
                 )
             })
             .child(
-                ScrollArea::new("page-scroll")
+                ScrollArea::new(scroll_id)
                     .vertical()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
                     .px(px(14.))
-                    .pt(if self.page == Page::Home {
-                        px(34.)
-                    } else {
-                        px(10.)
-                    })
+                    .pt(
+                        if self.page == Page::Home && self.selected_playlist.is_none() {
+                            px(34.)
+                        } else {
+                            px(10.)
+                        },
+                    )
                     .pb(px(10.))
                     .child(page),
             )
@@ -2039,73 +2060,43 @@ impl Render for Desktop {
             .bg(cx.theme().colors.bg)
             .text_color(cx.theme().colors.fg)
             .child(
-                drag_region("main-title-bar", window, cx)
-                    .flex()
-                    .items_center()
+                h_flex()
                     .flex_shrink_0()
-                    .h(px(34.))
+                    .h(px(44.))
                     .bg(cx.theme().colors.bg)
                     .child(
-                        h_flex()
-                            .flex_1()
+                        drag_region("title-bar-sidebar", window, cx)
+                            .w(px(72.))
                             .h_full()
-                            .items_center()
+                            .flex_shrink_0()
+                            .bg(theme::sidebar(cx.theme().is_dark())),
+                    )
+                    .child(
+                        h_flex()
+                            .ml_3()
+                            .w(px(440.))
+                            .min_w_0()
+                            .h(px(36.))
+                            .gap_1()
+                            .rounded(px(4.))
+                            .bg(cx.theme().colors.border_strong)
+                            .px_1()
                             .child(
                                 div()
-                                    .w(px(72.))
-                                    .h_full()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(theme::sidebar(cx.theme().is_dark()))
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(cx.theme().colors.accent)
-                                            .child("W C"),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .h_full()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .px_3()
-                                    .child(
-                                        h_flex()
-                                            .w(px(340.))
-                                            .h(px(28.))
-                                            .items_center()
-                                            .gap_1()
-                                            .rounded(px(4.))
-                                            .bg(cx.theme().colors.border_strong)
-                                            .px_1()
-                                            .child(
-                                                div().flex_1().min_w_0().child(
-                                                    Input::new(&self.search_input)
-                                                        .size(ControlSize::Sm),
-                                                ),
-                                            )
-                                            .child(
-                                                Button::new("search")
-                                                    .ghost()
-                                                    .small()
-                                                    .icon(IconName::Search)
-                                                    .tooltip(if self.busy {
-                                                        "正在搜索"
-                                                    } else {
-                                                        "搜索"
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.search(cx)
-                                                    })),
-                                            ),
-                                    ),
+                                    .child(Input::new(&self.search_input).size(ControlSize::Lg)),
+                            )
+                            .child(
+                                Button::new("search")
+                                    .ghost()
+                                    .flex_shrink_0()
+                                    .icon(IconName::Search)
+                                    .tooltip(if self.busy { "正在搜索" } else { "搜索" })
+                                    .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
                             ),
                     )
+                    .child(drag_region("main-title-bar", window, cx).flex_1().h_full())
                     .child(WindowControls::new("main-window-controls")),
             )
             .child(
