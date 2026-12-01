@@ -1400,14 +1400,33 @@ impl Desktop {
                     .p_3()
                     .border_b_1()
                     .border_color(cx.theme().colors.border)
-                    .child(div().child(name.clone()).child(if selected {
-                        " · 当前使用"
-                    } else {
-                        ""
-                    }))
                     .child(
                         Button::new(format!("use-source-{}", index.unwrap_or(usize::MAX)))
-                            .label(if selected { "正在使用" } else { "使用" })
+                            .ghost()
+                            .h(px(36.))
+                            .flex_1()
+                            .justify_start()
+                            .icon(if selected {
+                                IconName::SquareCheck
+                            } else {
+                                IconName::Square
+                            })
+                            .label(if selected {
+                                format!("{name} · 当前使用")
+                            } else {
+                                name
+                            })
+                            .custom(
+                                ButtonStyle::new(cx)
+                                    .color(transparent_black())
+                                    .foreground(if selected {
+                                        theme::selected_text(cx.theme().is_dark())
+                                    } else {
+                                        cx.theme().colors.fg
+                                    })
+                                    .hover(cx.theme().colors.selection)
+                                    .active(cx.theme().colors.selection),
+                            )
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.select_source(index, cx)),
                             ),
