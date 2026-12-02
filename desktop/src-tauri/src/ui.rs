@@ -1691,7 +1691,7 @@ impl Desktop {
                     .item(copy_menu);
 
                 let row = h_flex()
-                    .h(px(43.))
+                    .h(px(52.))
                     .items_center()
                     .gap_2()
                     .px_1()
@@ -1709,7 +1709,7 @@ impl Desktop {
                             .ghost()
                             .flex_1()
                             .min_w_0()
-                            .h(px(40.))
+                            .h(px(48.))
                             .justify_start()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.play_tracks(queue.clone(), index, cx)
@@ -1774,7 +1774,7 @@ impl Desktop {
 
                 ContextMenu::new(format!("{namespace}-context-{id}"), menu)
                     .w_full()
-                    .h(px(43.))
+                    .h(px(52.))
                     .child(row)
                     .into_any_element()
             })
