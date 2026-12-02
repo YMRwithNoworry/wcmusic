@@ -124,6 +124,24 @@ impl Player {
         }
     }
 
+    pub(super) fn play_next(&mut self, track: Track, cx: &mut Context<Self>) {
+        if self.track().is_none() {
+            self.play(Arc::from([track]), 0, cx);
+            return;
+        }
+
+        let mut queue = self.queue.to_vec();
+        let next_index = self.index + 1;
+        queue.insert(next_index, track);
+        let queue: Arc<[Track]> = queue.into();
+        if self.snapshot.finished || self.snapshot.error.is_some() {
+            self.play(queue, next_index, cx);
+        } else {
+            self.queue = queue;
+            cx.notify();
+        }
+    }
+
     pub(super) fn toggle(&mut self, cx: &mut Context<Self>) {
         if self.track().is_none() || self.snapshot.loading {
             return;

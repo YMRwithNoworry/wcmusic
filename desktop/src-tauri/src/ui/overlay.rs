@@ -348,9 +348,13 @@ impl OverlayView {
             stroke_color: self.style.stroke_color,
             stroke_alpha: self.style.stroke_alpha * self.style.opacity,
             stroke_width: px(self.style.stroke_width),
-            background_color: color(
-                self.style.background_color,
-                self.style.background_opacity * self.style.opacity,
+            background_color: (self.style.background_opacity * self.style.opacity > 0.0).then(
+                || {
+                    color(
+                        self.style.background_color,
+                        self.style.background_opacity * self.style.opacity,
+                    )
+                },
             ),
             alignment: self.style.alignment,
             show_translation: self.style.show_translation,
@@ -374,13 +378,16 @@ impl Render for OverlayView {
                 .tooltip("关闭桌面歌词")
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
         });
+        let background_color = if drawing.hidden {
+            None
+        } else {
+            drawing.background_color
+        };
         let mut surface = div()
             .id("desktop-lyrics-overlay")
             .relative()
             .size_full()
-            .bg(drawing
-                .background_color
-                .opacity(if drawing.hidden { 0.0 } else { 1.0 }))
+            .when_some(background_color, |surface, color| surface.bg(color))
             .when(!drawing.hidden, |surface| {
                 surface.window_control_area(WindowControlArea::Drag)
             })
@@ -450,7 +457,7 @@ struct Drawing {
     stroke_color: u32,
     stroke_alpha: f32,
     stroke_width: Pixels,
-    background_color: Hsla,
+    background_color: Option<Hsla>,
     alignment: crate::lyrics::LyricsAlignment,
     show_translation: bool,
     karaoke: bool,

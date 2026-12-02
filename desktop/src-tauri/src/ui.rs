@@ -6,7 +6,7 @@ use std::time::Duration;
 use ely_core::{
     forms::{Input, InputEvent, Slider, TextInput},
     layout::ScrollArea,
-    menus::{Menu, MenuItem},
+    menus::{ContextMenu, Menu, MenuItem},
     primitives::{FocusScope, Icon, IconName},
     shell::{WindowControls, drag_region},
     theme::{ActiveTheme as _, ControlSize, IconSize},
@@ -625,6 +625,10 @@ impl Desktop {
 
     fn toggle_track(&mut self, track: Track, cx: &mut Context<Self>) {
         let folder = self.favorite_folder.clone();
+        self.toggle_track_in_folder(folder, track, cx);
+    }
+
+    fn toggle_track_in_folder(&mut self, folder: String, track: Track, cx: &mut Context<Self>) {
         let settings = self.state.update_settings(|settings| {
             match settings
                 .saved_tracks
@@ -635,6 +639,20 @@ impl Desktop {
                     settings.saved_tracks.remove(index);
                 }
                 None => settings.saved_tracks.push(SavedTrack::new(folder, track)),
+            }
+        });
+        self.settings = settings;
+        cx.notify();
+    }
+
+    fn add_track_to_folder(&mut self, folder: String, track: Track, cx: &mut Context<Self>) {
+        let settings = self.state.update_settings(|settings| {
+            if !settings
+                .saved_tracks
+                .iter()
+                .any(|saved| saved.matches(&folder, &track))
+            {
+                settings.saved_tracks.push(SavedTrack::new(folder, track));
             }
         });
         self.settings = settings;
@@ -1528,13 +1546,21 @@ impl Desktop {
                     .items_center()
                     .gap_1()
                     .p_2()
-                    .when(active, |this| {
-                        this.text_lg().text_color(cx.theme().colors.accent)
-                    })
                     .child(
                         Button::new(format!("lyric-{time}"))
+                            .ghost()
                             .label(label)
-                            .when(active, |button| button.primary())
+                            .custom(
+                                ButtonStyle::new(cx)
+                                    .color(transparent_black())
+                                    .foreground(if active {
+                                        cx.theme().colors.accent
+                                    } else {
+                                        cx.theme().colors.fg
+                                    })
+                                    .hover(transparent_black())
+                                    .active(transparent_black()),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let position =
                                     time.saturating_add_signed(-this.settings.lyrics.offset_ms);
@@ -1576,7 +1602,95 @@ impl Desktop {
                 let album = track.album.clone();
                 let duration = track.duration_ms;
                 let queue = queue.clone();
-                h_flex()
+                let desktop = cx.weak_entity();
+                let play_queue = queue.clone();
+                let play_menu =
+                    MenuItem::new("播放")
+                        .icon(IconName::Play)
+                        .on_click(move |_, cx| {
+                            let _ = desktop.update(cx, |this, cx| {
+                                this.play_tracks(play_queue.clone(), index, cx);
+                            });
+                        });
+
+                let desktop = cx.weak_entity();
+                let next_track = track.clone();
+                let next_menu = MenuItem::new("下一首播放").on_click(move |_, cx| {
+                    let _ = desktop.update(cx, |this, cx| {
+                        this.player.update(cx, |player, cx| {
+                            player.play_next(next_track.clone(), cx);
+                        });
+                    });
+                });
+
+                let folder_menu = self
+                    .folders
+                    .iter()
+                    .cloned()
+                    .map(|folder| {
+                        let already_saved = self
+                            .settings
+                            .saved_tracks
+                            .iter()
+                            .any(|saved| saved.matches(&folder, &track));
+                        let desktop = cx.weak_entity();
+                        let saved_track = track.clone();
+                        MenuItem::new(folder.clone())
+                            .disabled(already_saved)
+                            .on_click(move |_, cx| {
+                                let _ = desktop.update(cx, |this, cx| {
+                                    this.add_track_to_folder(
+                                        folder.clone(),
+                                        saved_track.clone(),
+                                        cx,
+                                    );
+                                });
+                            })
+                    })
+                    .collect::<Vec<_>>();
+
+                let desktop = cx.weak_entity();
+                let favorite_track = track.clone();
+                let favorite_folder = self.favorite_folder.clone();
+                let favorite_label = if favorite {
+                    "取消收藏"
+                } else {
+                    "收藏到当前收藏夹"
+                };
+                let favorite_menu = MenuItem::new(favorite_label)
+                    .icon(IconName::Heart)
+                    .on_click(move |_, cx| {
+                        let _ = desktop.update(cx, |this, cx| {
+                            this.toggle_track_in_folder(
+                                favorite_folder.clone(),
+                                favorite_track.clone(),
+                                cx,
+                            );
+                        });
+                    });
+
+                let copy_title = track.title.clone();
+                let copy_menu =
+                    MenuItem::new("复制歌曲名")
+                        .icon(IconName::Copy)
+                        .on_click(move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_title.clone()));
+                        });
+
+                let menu = Menu::new()
+                    .item(play_menu)
+                    .item(next_menu)
+                    .item(MenuItem::submenu(
+                        "添加到收藏夹…",
+                        folder_menu
+                            .into_iter()
+                            .fold(Menu::new(), |menu, item| menu.item(item)),
+                    ))
+                    .separator()
+                    .item(favorite_menu)
+                    .item(copy_menu);
+
+                let row = h_flex()
                     .h(px(43.))
                     .items_center()
                     .gap_2()
@@ -1656,6 +1770,12 @@ impl Desktop {
                                 this.toggle_track(track.clone(), cx)
                             })),
                     )
+                    .into_any_element();
+
+                ContextMenu::new(format!("{namespace}-context-{id}"), menu)
+                    .w_full()
+                    .h(px(43.))
+                    .child(row)
                     .into_any_element()
             })
             .collect()

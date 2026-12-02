@@ -110,11 +110,6 @@ impl Button {
         self
     }
 
-    pub(super) fn primary(mut self) -> Self {
-        self.variant = ButtonVariant::Primary;
-        self
-    }
-
     pub(super) fn danger(mut self) -> Self {
         self.variant = ButtonVariant::Danger;
         self
