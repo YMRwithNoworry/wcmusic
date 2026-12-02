@@ -73,6 +73,15 @@ impl Page {
     }
 }
 
+struct PageSnapshot {
+    page: Page,
+    selected_playlist: Option<PlatformPlaylist>,
+    playlist_tracks: Vec<Track>,
+    selected_ranking: Option<PlatformRanking>,
+    ranking_tracks: Vec<Track>,
+    status: Option<String>,
+}
+
 pub(super) struct Desktop {
     state: Arc<AppState>,
     settings: AppSettings,
@@ -81,6 +90,7 @@ pub(super) struct Desktop {
     player: Entity<Player>,
     preferences: Preferences,
     page: Page,
+    previous_page: Option<PageSnapshot>,
     search_input: Entity<TextInput>,
     channel: OnlineSearchChannel,
     search_results: Vec<Track>,
@@ -174,6 +184,7 @@ impl Desktop {
             player,
             preferences,
             page: Page::Home,
+            previous_page: None,
             search_input,
             channel,
             search_results: Vec::new(),
@@ -580,6 +591,18 @@ impl Desktop {
         if self.page == page {
             return;
         }
+        self.previous_page = if page == Page::NowPlaying {
+            Some(PageSnapshot {
+                page: self.page,
+                selected_playlist: self.selected_playlist.clone(),
+                playlist_tracks: self.playlist_tracks.clone(),
+                selected_ranking: self.selected_ranking.clone(),
+                ranking_tracks: self.ranking_tracks.clone(),
+                status: self.status.clone(),
+            })
+        } else {
+            None
+        };
         self.invalidate_request();
         self.preferences.cancel_slider_drag();
         self.page = page;
@@ -611,6 +634,21 @@ impl Desktop {
             }
             _ => {}
         }
+        cx.notify();
+    }
+
+    fn return_from_now_playing(&mut self, cx: &mut Context<Self>) {
+        let Some(previous_page) = self.previous_page.take() else {
+            self.set_page(Page::Home, cx);
+            return;
+        };
+
+        self.page = previous_page.page;
+        self.selected_playlist = previous_page.selected_playlist;
+        self.playlist_tracks = previous_page.playlist_tracks;
+        self.selected_ranking = previous_page.selected_ranking;
+        self.ranking_tracks = previous_page.ranking_tracks;
+        self.status = previous_page.status;
         cx.notify();
     }
 
@@ -1485,103 +1523,118 @@ impl Desktop {
             self.settings.lyrics.offset_ms,
         );
         v_flex()
+            .w_full()
             .gap_3()
-            .items_center()
             .child(
-                current
-                    .map(|track| {
-                        v_flex()
-                            .items_center()
-                            .gap_2()
-                            .when_some(player.artwork.as_ref(), |view, path| {
-                                view.child(
-                                    img(path.as_ref().clone())
-                                        .size_40()
-                                        .object_fit(ObjectFit::Contain),
-                                )
-                            })
-                            .child(track.title.clone())
-                            .child(
-                                div()
-                                    .text_base()
-                                    .text_color(cx.theme().colors.fg_muted)
-                                    .child(track.artist.clone()),
-                            )
-                    })
-                    .unwrap_or_else(|| v_flex().child("播放列表为空")),
+                h_flex().w_full().items_center().child(
+                    Button::new("now-playing-back")
+                        .ghost()
+                        .icon(IconName::ArrowLeft)
+                        .label("返回")
+                        .on_click(cx.listener(|this, _, _, cx| this.return_from_now_playing(cx))),
+                ),
             )
-            .when(snapshot.loading, |this| {
-                this.child("正在解析歌曲并启动播放…")
-            })
-            .when_some(snapshot.error.as_ref(), |this, error| {
-                this.child(
-                    div()
-                        .text_color(cx.theme().colors.danger)
-                        .child(error.clone()),
-                )
-            })
-            .when(player.lyrics_loading, |this| this.child("正在加载歌词…"))
-            .when_some(player.lyrics_error.as_ref(), |view, error| {
-                view.child(
-                    div()
-                        .text_base()
-                        .text_color(cx.theme().colors.fg_muted)
-                        .child(format!("歌词加载失败：{error}")),
-                )
-                .child(
-                    Button::new("retry-lyrics")
-                        .label("重新加载歌词")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let proxy = this.settings.use_network_proxy;
-                            this.player
-                                .update(cx, |player, cx| player.load_lyrics(proxy, cx));
-                        })),
-                )
-            })
-            .children(player.lines.iter().map(|line| {
-                let active = active_line.is_some_and(|active| std::ptr::eq(active, line));
-                let time = line.time_ms;
-                let label = line.text.clone();
-                let translation = if self.settings.lyrics.show_translation {
-                    line.translation.clone()
-                } else {
-                    None
-                };
+            .child(
                 v_flex()
+                    .w_full()
+                    .gap_3()
                     .items_center()
-                    .gap_1()
-                    .p_2()
                     .child(
-                        Button::new(format!("lyric-{time}"))
-                            .ghost()
-                            .label(label)
-                            .custom(
-                                ButtonStyle::new(cx)
-                                    .color(transparent_black())
-                                    .foreground(if active {
-                                        cx.theme().colors.accent
-                                    } else {
-                                        cx.theme().colors.fg
+                        current
+                            .map(|track| {
+                                v_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when_some(player.artwork.as_ref(), |view, path| {
+                                        view.child(
+                                            img(path.as_ref().clone())
+                                                .size_40()
+                                                .object_fit(ObjectFit::Contain),
+                                        )
                                     })
-                                    .hover(transparent_black())
-                                    .active(transparent_black()),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let position =
-                                    time.saturating_add_signed(-this.settings.lyrics.offset_ms);
-                                this.player
-                                    .update(cx, |player, cx| player.seek(position, cx));
-                            })),
+                                    .child(track.title.clone())
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .text_color(cx.theme().colors.fg_muted)
+                                            .child(track.artist.clone()),
+                                    )
+                            })
+                            .unwrap_or_else(|| v_flex().child("播放列表为空")),
                     )
-                    .when_some(translation, |this, text| {
+                    .when(snapshot.loading, |this| {
+                        this.child("正在解析歌曲并启动播放…")
+                    })
+                    .when_some(snapshot.error.as_ref(), |this, error| {
                         this.child(
+                            div()
+                                .text_color(cx.theme().colors.danger)
+                                .child(error.clone()),
+                        )
+                    })
+                    .when(player.lyrics_loading, |this| this.child("正在加载歌词…"))
+                    .when_some(player.lyrics_error.as_ref(), |view, error| {
+                        view.child(
                             div()
                                 .text_base()
                                 .text_color(cx.theme().colors.fg_muted)
-                                .child(text),
+                                .child(format!("歌词加载失败：{error}")),
+                        )
+                        .child(
+                            Button::new("retry-lyrics").label("重新加载歌词").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    let proxy = this.settings.use_network_proxy;
+                                    this.player
+                                        .update(cx, |player, cx| player.load_lyrics(proxy, cx));
+                                }),
+                            ),
                         )
                     })
-            }))
+                    .children(player.lines.iter().map(|line| {
+                        let active = active_line.is_some_and(|active| std::ptr::eq(active, line));
+                        let time = line.time_ms;
+                        let label = line.text.clone();
+                        let translation = if self.settings.lyrics.show_translation {
+                            line.translation.clone()
+                        } else {
+                            None
+                        };
+                        v_flex()
+                            .items_center()
+                            .gap_1()
+                            .p_2()
+                            .child(
+                                Button::new(format!("lyric-{time}"))
+                                    .ghost()
+                                    .label(label)
+                                    .custom(
+                                        ButtonStyle::new(cx)
+                                            .color(transparent_black())
+                                            .foreground(if active {
+                                                cx.theme().colors.accent
+                                            } else {
+                                                cx.theme().colors.fg
+                                            })
+                                            .hover(transparent_black())
+                                            .active(transparent_black()),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let position = time
+                                            .saturating_add_signed(-this.settings.lyrics.offset_ms);
+                                        this.player
+                                            .update(cx, |player, cx| player.seek(position, cx));
+                                    })),
+                            )
+                            .when_some(translation, |this, text| {
+                                this.child(
+                                    div()
+                                        .text_base()
+                                        .text_color(cx.theme().colors.fg_muted)
+                                        .child(text),
+                                )
+                            })
+                    })),
+            )
     }
 
     fn track_rows(
