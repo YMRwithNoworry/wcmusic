@@ -1227,16 +1227,21 @@ impl Desktop {
         v_flex()
             .gap_2()
             .child(
-                h_flex().h(px(36.)).items_center().child(
-                    div()
-                        .text_base()
-                        .text_color(cx.theme().colors.fg_muted)
-                        .child(if self.busy {
-                            "正在搜索…".to_owned()
-                        } else {
-                            format!("{} 首歌曲", self.search_results.len())
-                        }),
-                ),
+                h_flex()
+                    .h(px(36.))
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(cx.theme().colors.fg_muted)
+                            .child(if self.busy {
+                                "正在搜索…".to_owned()
+                            } else {
+                                format!("{} 首歌曲", self.search_results.len())
+                            }),
+                    )
+                    .child(self.render_channel(cx)),
             )
             .children(self.track_rows(&self.search_results, "search", cx))
             .when(self.search_results.is_empty() && !self.busy, |view| {
