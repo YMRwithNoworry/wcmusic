@@ -26,6 +26,8 @@ if (!version) throw new Error("缺少 --version");
 
 const tag = "v" + version;
 const downloadBase = "https://github.com/" + repo + "/releases/download/" + tag + "/";
+const WINDOWS_INSTALLER_NAME = "wcmusic-windows-x64-setup.exe";
+const WINDOWS_PORTABLE_NAME = "wcmusic-windows-x64-portable.zip";
 const APK_NAME = "wcmusic-android-arm64.apk";
 const androidVersion = version;
 const targetAndroidUrl = downloadBase + APK_NAME;
@@ -123,8 +125,8 @@ function rewrite(file, transform) {
 // 1) Windows 下载链接：仓库与 tag 都可能变（历史链接指向过 wcmusic-releases）。
 rewrite(INDEX, (html) =>
   html.replace(
-    /(https:\/\/github\.com\/)[^/]+\/[^/]+\/releases\/download\/v[0-9.]+\/(wcmusic-windows-x64\.zip)/g,
-    "$1" + repo + "/releases/download/" + tag + "/$2",
+    /(https:\/\/github\.com\/)[^/]+\/[^/]+\/releases\/download\/v[0-9.]+\/wcmusic-windows-x64(?:\.zip|-portable\.zip|-setup\.exe)/g,
+    "$1" + repo + "/releases/download/" + tag + "/" + WINDOWS_INSTALLER_NAME,
   ),
 );
 
@@ -187,7 +189,8 @@ if (notesPath) {
     changelogMarkdown(),
     "",
     "### 下载",
-    "- **Windows x64**：[wcmusic-windows-x64.zip](" + downloadBase + "wcmusic-windows-x64.zip) — 解压后运行，无需安装",
+    "- **Windows x64 安装包**：[wcmusic-windows-x64-setup.exe](" + downloadBase + WINDOWS_INSTALLER_NAME + ") — 双击安装，支持开始菜单和卸载",
+    "- **Windows x64 便携包**：[wcmusic-windows-x64-portable.zip](" + downloadBase + WINDOWS_PORTABLE_NAME + ") — 解压后运行",
     androidLine,
     "",
   ];

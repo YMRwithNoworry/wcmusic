@@ -10,7 +10,7 @@ Windows 桌面端是原生 Rust + Ely GPUI Components 应用，直接复用 `nat
 nu build_desktop.nu
 ```
 
-产物位于 `desktop/src-tauri/target/release/wcmusic-desktop.exe`。桌面程序的发布版本由 `desktop/src-tauri/build.rs` 从根目录 `pubspec.yaml` 读取；发布工作流先递增该版本再构建。Windows 下载包继续使用 `wcmusic-windows-x64.zip` 文件名，解压后运行其中的可执行文件。
+产物位于 `desktop/src-tauri/target/release/wcmusic-desktop.exe`。桌面程序的发布版本由 `desktop/src-tauri/build.rs` 从根目录 `pubspec.yaml` 读取；发布工作流先递增该版本再构建。Windows 发布同时提供 `wcmusic-windows-x64-setup.exe` 安装包和 `wcmusic-windows-x64-portable.zip` 便携包。安装包会创建开始菜单入口并支持卸载，便携包包含可执行文件、图标和说明文件。
 
 ## 桌面歌词
 
@@ -85,7 +85,7 @@ $env.JAVA_HOME = "D:/MC/jdk/jdk-21.0.2"
 flutter build apk --release --target-platform android-arm64
 ```
 
-Windows 桌面端发布可执行文件为 `desktop/src-tauri/target/release/wcmusic-desktop.exe`，使用 `nu build_desktop.nu` 构建。脚本默认使用 Rust 1.100.1，可通过 `WCMUSIC_CARGO_TOOLCHAIN` 覆盖；构建版本由 `build.rs` 从根目录 `pubspec.yaml` 读取。
+Windows 桌面端本地构建可执行文件为 `desktop/src-tauri/target/release/wcmusic-desktop.exe`，使用 `nu build_desktop.nu` 构建。GitHub Actions 会用 Inno Setup 生成安装包，并同时生成包含多个文件的便携 ZIP。脚本默认使用 Rust 1.100.1，可通过 `WCMUSIC_CARGO_TOOLCHAIN` 覆盖；构建版本由 `build.rs` 从根目录 `pubspec.yaml` 读取。
 
 自动发布由 [Release 工作流](.github/workflows/release.yml) 完成：普通分支推送 → 递增 `pubspec.yaml` 版本并锁定源码提交 → Windows 原生 GPUI / Android Flutter 构建 → GitHub Release → 同步官网版本、下载链接与日志 → 部署 https://wcmusic.pages.dev/。机器人写回的提交带 `[skip ci]`，避免重复构建。发布任务要求 Windows 和 Android 均构建成功；任一失败都不会发布，也不会回退到旧 APK。
 

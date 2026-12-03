@@ -35,6 +35,7 @@ migrate_working_dir/
 /native/**/target/
 /android/app/src/main/jniLibs/
 /coverage/
+/dist/
 /.wrangler/
 /test/failures/
 

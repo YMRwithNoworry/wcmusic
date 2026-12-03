@@ -108,20 +108,65 @@ jobs:
         run: cargo test --manifest-path native/wcmusic_core/Cargo.toml
       - name: 构建 GPUI Windows
         run: cargo build --locked --release --jobs 2 --manifest-path desktop/src-tauri/Cargo.toml
-      - name: 打包 Windows 可执行文件
+      - name: 打包 Windows 安装包和便携包
         shell: pwsh
         run: |
           $exe = "desktop\src-tauri\target\release\wcmusic-desktop.exe"
           if (-not (Test-Path $exe)) { throw "Native GPUI Windows executable not found: $exe" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $staging = Join-Path $env:RUNNER_TEMP "wcmusic-windows-x64"
+          $staging = Join-Path $env:RUNNER_TEMP "wcmusic-windows-x64-portable"
+          if (Test-Path $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
           Copy-Item -LiteralPath $exe -Destination (Join-Path $staging "wcmusic-desktop.exe")
-          Compress-Archive -Path "$staging\*" -DestinationPath "dist\wcmusic-windows-x64.zip" -Force
+          Copy-Item -LiteralPath "installer\PORTABLE_README.txt" -Destination (Join-Path $staging "使用说明.txt")
+          Copy-Item -LiteralPath "installer\THIRD_PARTY_NOTICES.txt" -Destination (Join-Path $staging "THIRD_PARTY_NOTICES.txt")
+          Copy-Item -LiteralPath "desktop\src-tauri\icons\icon.ico" -Destination (Join-Path $staging "wcmusic.ico")
+          Compress-Archive -Path "$staging\*" -DestinationPath "dist\wcmusic-windows-x64-portable.zip" -Force
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archivePath = (Resolve-Path "dist\wcmusic-windows-x64-portable.zip").Path
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($archivePath)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+            $requiredEntries = @("wcmusic-desktop.exe", "使用说明.txt", "THIRD_PARTY_NOTICES.txt", "wcmusic.ico")
+            foreach ($entry in $requiredEntries) {
+              if ($entries -notcontains $entry) { throw "Portable archive is missing $entry." }
+            }
+            if ($entries.Count -lt 2) { throw "Portable archive must contain multiple files." }
+          } finally {
+            $archive.Dispose()
+          }
+
+          $innoVersion = "6.7.3"
+          $innoInstaller = Join-Path $env:RUNNER_TEMP "innosetup-$innoVersion.exe"
+          Invoke-WebRequest `
+            -Uri "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe" `
+            -OutFile $innoInstaller
+          $innoHash = (Get-FileHash -LiteralPath $innoInstaller -Algorithm SHA256).Hash
+          if ($innoHash -ne "9C73C3BAE7ED48D44112A0F48E66742C00090BDB5BEF71D9D3C056C66E97B732") {
+            throw "Inno Setup installer checksum did not match the pinned release."
+          }
+          $innoDirectory = Join-Path $env:RUNNER_TEMP "inno-setup-$innoVersion"
+          $innoProcess = Start-Process -FilePath $innoInstaller -ArgumentList @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/DIR=$innoDirectory"
+          ) -Wait -NoNewWindow -PassThru
+          if ($innoProcess.ExitCode -ne 0) { throw "Inno Setup installation failed with exit code $($innoProcess.ExitCode)." }
+          $iscc = Join-Path $innoDirectory "ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler was not found at $iscc." }
+
+          & $iscc "/DMyAppVersion=${{ needs.version.outputs.version }}" "installer\wcmusic.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE." }
+          if (-not (Test-Path "dist\wcmusic-windows-x64-setup.exe")) {
+            throw "Windows installer was not created."
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: dist/wcmusic-windows-x64.zip
+          path: |
+            dist/wcmusic-windows-x64-setup.exe
+            dist/wcmusic-windows-x64-portable.zip
           if-no-files-found: error
   android:
     name: 构建 Flutter Android 包
@@ -203,7 +248,8 @@ jobs:
       - name: 检查构建资产
         run: |
           set -euo pipefail
-          test -s dist/wcmusic-windows-x64.zip
+          test -s dist/wcmusic-windows-x64-setup.exe
+          test -s dist/wcmusic-windows-x64-portable.zip
           test -s dist/wcmusic-android-arm64.apk
       - name: 生成 Release 说明与官网改动
         env:
@@ -219,7 +265,7 @@ jobs:
           SOURCE_SHA: ${{ needs.version.outputs.sha }}
         run: |
           set -euo pipefail
-          assets=(dist/wcmusic-windows-x64.zip dist/wcmusic-android-arm64.apk)
+          assets=(dist/wcmusic-windows-x64-setup.exe dist/wcmusic-windows-x64-portable.zip dist/wcmusic-android-arm64.apk)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber
             gh release edit "$TAG" --title "WCMusic $VERSION" --notes-file release-notes.md --latest
