@@ -595,9 +595,8 @@ fn paint_text(
         weight: drawing.font_weight,
         ..font(drawing.font_family.clone())
     };
-    let highlight_prefix = crate::lyrics::lyric_prefix_byte_len(&text, karaoke_progress);
-    let make_run = |len: usize, color: Hsla| TextRun {
-        len,
+    let make_run = |color: Hsla| TextRun {
+        len: text_len,
         font: font.clone(),
         color: color.into(),
         background_color: None,
@@ -606,20 +605,10 @@ fn paint_text(
     };
     let text_color = color(foreground, alpha);
     let highlight_color = color(drawing.highlight_color, drawing.highlight_alpha);
-    let runs = [
-        make_run(highlight_prefix.min(text_len), highlight_color),
-        make_run(text_len - highlight_prefix.min(text_len), text_color),
-    ];
-    let runs = if highlight_prefix == 0 {
-        &runs[1..]
-    } else if highlight_prefix >= text_len {
-        &runs[..1]
-    } else {
-        &runs[..]
-    };
+    let foreground_runs = [make_run(text_color)];
     let shaped = window
         .text_system()
-        .shape_line(text, font_size, runs, Some(bounds.size.width));
+        .shape_line(text, font_size, &foreground_runs, None);
     let align = match drawing.alignment {
         crate::lyrics::LyricsAlignment::Left => TextAlign::Left,
         crate::lyrics::LyricsAlignment::Center => TextAlign::Center,
@@ -630,13 +619,11 @@ fn paint_text(
             drawing.stroke_color,
             drawing.stroke_alpha * drawing.text_alpha,
         );
-        let stroke_runs = [make_run(text_len, stroke_color)];
-        let stroke = window.text_system().shape_line(
-            shaped.text.clone(),
-            font_size,
-            &stroke_runs,
-            Some(bounds.size.width),
-        );
+        let stroke_runs = [make_run(stroke_color)];
+        let stroke =
+            window
+                .text_system()
+                .shape_line(shaped.text.clone(), font_size, &stroke_runs, None);
         let width = drawing.stroke_width;
         for (dx, dy) in [
             (-1.0, -1.0),
@@ -666,6 +653,31 @@ fn paint_text(
         window,
         cx,
     );
+
+    let reveal_bounds =
+        super::karaoke_reveal_bounds(bounds, shaped.width(), align, karaoke_progress);
+    if reveal_bounds.size.width > px(0.0) {
+        let highlight_runs = [make_run(highlight_color)];
+        let highlighted =
+            window
+                .text_system()
+                .shape_line(shaped.text.clone(), font_size, &highlight_runs, None);
+        let _ = window.with_content_mask(
+            Some(ContentMask {
+                bounds: reveal_bounds,
+            }),
+            |window| {
+                highlighted.paint(
+                    origin,
+                    font_size * 1.32,
+                    align,
+                    Some(bounds.size.width),
+                    window,
+                    cx,
+                )
+            },
+        );
+    }
 }
 
 fn color(rgb: u32, alpha: f32) -> Hsla {

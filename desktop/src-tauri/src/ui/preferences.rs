@@ -488,10 +488,10 @@ impl Desktop {
                     cx,
                 ),
                 setting_row(
-                    "逐字填充",
-                    None,
+                    "卡拉 OK 渐进高亮",
+                    Some("高亮色随播放进度从左向右推进"),
                     Switch::new("lyrics-karaoke", lyrics.karaoke)
-                        .name("逐字填充")
+                        .name("卡拉 OK 渐进高亮")
                         .on_change(setting_switch_listener(cx, |this, enabled, window, cx| {
                             this.settings.lyrics.karaoke = enabled;
                             this.persist_lyrics_preferences(window, cx);

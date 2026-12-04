@@ -1579,9 +1579,16 @@ impl Desktop {
             )
     }
 
-    fn render_now_playing(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_now_playing(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let player = self.player.read(cx);
         let snapshot = &player.snapshot;
+        if snapshot.playing
+            && self.settings.lyrics.karaoke
+            && !player.lines.is_empty()
+            && !cx.reduce_motion()
+        {
+            window.request_animation_frame();
+        }
         let current = snapshot.current.as_ref();
         let elapsed_ms = if snapshot.playing {
             Instant::now()
@@ -2468,7 +2475,7 @@ impl Desktop {
                             .child(status.clone()),
                     )
                 })
-                .child(self.render_now_playing(cx));
+                .child(self.render_now_playing(window, cx));
         }
 
         let (scroll_id, page) = if let Some(playlist) = &self.selected_playlist {
@@ -2483,7 +2490,7 @@ impl Desktop {
                 Page::Rankings => self.render_rankings(cx).into_any_element(),
                 Page::Favorites => self.render_favorites(cx).into_any_element(),
                 Page::Sources => self.render_sources(cx).into_any_element(),
-                Page::NowPlaying => self.render_now_playing(cx).into_any_element(),
+                Page::NowPlaying => self.render_now_playing(window, cx).into_any_element(),
                 Page::Settings => self.render_preferences(cx).into_any_element(),
             };
             ("page-scroll", page)
@@ -2648,8 +2655,6 @@ fn karaoke_lyric_text(
         weight: FontWeight::NORMAL,
         ..font(theme::FONT)
     };
-    let highlight_prefix = crate::lyrics::lyric_prefix_byte_len(&text, progress);
-
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, cx| {
@@ -2658,35 +2663,25 @@ fn karaoke_lyric_text(
                 return;
             }
 
-            let make_run = |len: usize, color: Hsla| TextRun {
-                len,
+            let make_run = |color: Hsla| TextRun {
+                len: text_len,
                 font: font.clone(),
                 color,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
             };
-            let runs = [
-                make_run(highlight_prefix.min(text_len), highlight_color),
-                make_run(text_len - highlight_prefix.min(text_len), foreground),
-            ];
-            let runs = if highlight_prefix == 0 {
-                &runs[1..]
-            } else if highlight_prefix >= text_len {
-                &runs[..1]
-            } else {
-                &runs[..]
-            };
-            let shaped =
+            let foreground_runs = [make_run(foreground)];
+            let foreground_line =
                 window
                     .text_system()
-                    .shape_line(text, font_size, runs, Some(bounds.size.width));
+                    .shape_line(text.clone(), font_size, &foreground_runs, None);
             let line_height = font_size * 1.32;
             let origin = point(
                 bounds.origin.x,
                 bounds.origin.y + (bounds.size.height - line_height) / 2.0,
             );
-            let _ = shaped.paint(
+            let _ = foreground_line.paint(
                 origin,
                 line_height,
                 TextAlign::Center,
@@ -2694,9 +2689,55 @@ fn karaoke_lyric_text(
                 window,
                 cx,
             );
+
+            let reveal_bounds =
+                karaoke_reveal_bounds(bounds, foreground_line.width(), TextAlign::Center, progress);
+            if reveal_bounds.size.width > px(0.0) {
+                let highlight_runs = [make_run(highlight_color)];
+                let highlight_line =
+                    window
+                        .text_system()
+                        .shape_line(text, font_size, &highlight_runs, None);
+                let _ = window.with_content_mask(
+                    Some(ContentMask {
+                        bounds: reveal_bounds,
+                    }),
+                    |window| {
+                        highlight_line.paint(
+                            origin,
+                            line_height,
+                            TextAlign::Center,
+                            Some(bounds.size.width),
+                            window,
+                            cx,
+                        )
+                    },
+                );
+            }
         },
     )
     .size_full()
+}
+
+fn karaoke_reveal_bounds(
+    bounds: Bounds<Pixels>,
+    line_width: Pixels,
+    alignment: TextAlign,
+    progress: f32,
+) -> Bounds<Pixels> {
+    let left = match alignment {
+        TextAlign::Left => bounds.origin.x,
+        TextAlign::Center => bounds.origin.x + (bounds.size.width - line_width) / 2.0,
+        TextAlign::Right => bounds.origin.x + bounds.size.width - line_width,
+    };
+    let reveal_width = px(crate::lyrics::karaoke_reveal_width(
+        line_width.as_f32(),
+        progress,
+    ));
+    Bounds::new(
+        point(left, bounds.origin.y),
+        size(reveal_width, bounds.size.height),
+    )
 }
 
 fn current_lyric_index(lines: &[LyricLine], position_ms: u64, offset_ms: i64) -> Option<usize> {

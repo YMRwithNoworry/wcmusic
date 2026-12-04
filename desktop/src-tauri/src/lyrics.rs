@@ -260,20 +260,18 @@ pub struct LyricLine {
     pub translation: Option<String>,
 }
 
-/// Returns the UTF-8 byte length of the character prefix covered by karaoke progress.
-pub(crate) fn lyric_prefix_byte_len(text: &str, progress: f32) -> usize {
-    if progress <= 0.0 || text.is_empty() {
-        return 0;
-    }
-    if progress >= 1.0 {
-        return text.len();
+/// Returns the continuously revealed width of a lyric line at karaoke progress.
+pub(crate) fn karaoke_reveal_width(line_width: f32, progress: f32) -> f32 {
+    if !line_width.is_finite() || line_width <= 0.0 {
+        return 0.0;
     }
 
-    let character_count = text.chars().count();
-    let highlighted_count = (character_count as f32 * progress).floor() as usize;
-    text.char_indices()
-        .nth(highlighted_count)
-        .map_or(text.len(), |(byte_index, _)| byte_index)
+    let progress = if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    line_width * progress
 }
 
 impl LyricLine {
@@ -1101,7 +1099,7 @@ pub struct LyricsStyle {
     pub text_color: u32,
     /// 未播放文本颜色的不透明度。
     pub text_alpha: f32,
-    /// 已播放（逐字填充）颜色。
+    /// 已播放（从左向右平滑填充）颜色。
     pub highlight_color: u32,
     /// 已播放颜色的不透明度。
     pub highlight_alpha: f32,
@@ -1282,12 +1280,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn karaoke_prefix_respects_utf8_character_boundaries() {
-        let text = "你好啊";
-
-        assert_eq!(lyric_prefix_byte_len(text, 0.0), 0);
-        assert_eq!(lyric_prefix_byte_len(text, 0.5), "你".len());
-        assert_eq!(lyric_prefix_byte_len(text, 1.0), text.len());
+    fn karaoke_reveal_width_tracks_fractional_progress() {
+        assert_eq!(karaoke_reveal_width(200.0, 0.0), 0.0);
+        assert!((karaoke_reveal_width(200.0, 0.253) - 50.6).abs() < 0.001);
+        assert_eq!(karaoke_reveal_width(200.0, 1.0), 200.0);
+        assert_eq!(karaoke_reveal_width(200.0, 1.5), 200.0);
+        assert_eq!(karaoke_reveal_width(200.0, f32::NAN), 0.0);
     }
 
     /// 桌面歌词的位置外推：补齐 250ms 回调之间的空档，但不能无限往前猜。
