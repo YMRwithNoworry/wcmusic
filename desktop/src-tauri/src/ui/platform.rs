@@ -131,6 +131,25 @@ impl Platform {
             show_hwnd(hwnd);
         }
     }
+
+    pub(super) fn close_main_handler(&self) -> impl Fn(&mut Window, &mut App) + 'static {
+        #[cfg(windows)]
+        {
+            let hwnd = self.tray.as_ref().and(self.hwnd);
+            move |window, _cx| {
+                if let Some(hwnd) = hwnd {
+                    hide_hwnd(hwnd);
+                } else {
+                    window.remove_window();
+                }
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            move |window, _cx| window.remove_window()
+        }
+    }
 }
 
 #[cfg(windows)]

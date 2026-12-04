@@ -2513,7 +2513,10 @@ impl Render for Desktop {
                             ),
                     )
                     .child(drag_region("main-title-bar", window, cx).flex_1().h_full())
-                    .child(WindowControls::new("main-window-controls")),
+                    .child(
+                        WindowControls::new("main-window-controls")
+                            .on_close(self.platform.close_main_handler()),
+                    ),
             )
             .child(
                 h_flex()
