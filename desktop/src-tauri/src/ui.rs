@@ -17,7 +17,7 @@ use wcmusic_core::{OnlineSearchChannel, PlatformPlaylist, PlatformRanking, Track
 
 use crate::lyrics::LyricLine;
 use crate::settings::{AppSettings, PlaybackMode, SavedPlaylist, SavedTrack};
-use crate::source::{self, SourceView};
+use crate::source::{self, SourceId, SourceView};
 use crate::state::AppState;
 use crate::{VERSION, online, playback};
 
@@ -803,8 +803,8 @@ impl Desktop {
         cx.notify();
     }
 
-    fn select_source(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
-        let result = self.state.with_sources(|sources| sources.select(index));
+    fn select_source(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        let result = self.state.with_sources(|sources| sources.select(id));
         match result {
             Ok(()) => self.refresh_sources(cx),
             Err(error) => self.status = Some(error),
@@ -812,8 +812,8 @@ impl Desktop {
         cx.notify();
     }
 
-    fn remove_source(&mut self, index: usize, cx: &mut Context<Self>) {
-        match self.state.with_sources(|sources| sources.remove(index)) {
+    fn remove_source(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        match self.state.with_sources(|sources| sources.remove(id)) {
             Ok(()) => self.refresh_sources(cx),
             Err(error) => self.status = Some(error),
         }
@@ -1453,14 +1453,23 @@ impl Desktop {
             )
             .children(self.sources.iter().map(|source| {
                 let selected = source.active;
-                let index = source.index;
-                let name = source.name.clone();
+                let id = source.id;
+                let label = source
+                    .category
+                    .as_ref()
+                    .map(|category| format!("{} · {category}", source.name))
+                    .unwrap_or_else(|| source.name.clone());
+                let label = if selected {
+                    format!("{label} · 当前使用")
+                } else {
+                    label
+                };
                 h_flex()
                     .justify_between()
                     .gap_2()
                     .p_3()
                     .child(
-                        Button::new(format!("use-source-{}", index.unwrap_or(usize::MAX)))
+                        Button::new(format!("use-source-{}", id.ui_key()))
                             .ghost()
                             .h(px(36.))
                             .flex_1()
@@ -1470,11 +1479,7 @@ impl Desktop {
                             } else {
                                 IconName::Square
                             })
-                            .label(if selected {
-                                format!("{name} · 当前使用")
-                            } else {
-                                name
-                            })
+                            .label(label)
                             .custom(
                                 ButtonStyle::new(cx)
                                     .color(transparent_black())
@@ -1487,18 +1492,16 @@ impl Desktop {
                                     .active(cx.theme().colors.selection),
                             )
                             .on_click(
-                                cx.listener(move |this, _, _, cx| this.select_source(index, cx)),
+                                cx.listener(move |this, _, _, cx| this.select_source(id, cx)),
                             ),
                     )
-                    .when_some(index, |this, index| {
+                    .when(id.is_removable(), |this| {
                         this.child(
-                            Button::new(format!("remove-source-{index}"))
+                            Button::new(format!("remove-source-{}", id.ui_key()))
                                 .danger()
                                 .label("删除")
                                 .on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.remove_source(index, cx)
-                                    }),
+                                    cx.listener(move |this, _, _, cx| this.remove_source(id, cx)),
                                 ),
                         )
                     })
