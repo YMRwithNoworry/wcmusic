@@ -2214,7 +2214,7 @@ impl Desktop {
             .child(
                 Button::new("current-track")
                     .ghost()
-                    .w(px(256.))
+                    .max_w(px(256.))
                     .min_w_0()
                     .justify_start()
                     .gap_3()
