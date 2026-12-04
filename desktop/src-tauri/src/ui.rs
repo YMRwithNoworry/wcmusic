@@ -1459,8 +1459,6 @@ impl Desktop {
                     .justify_between()
                     .gap_2()
                     .p_3()
-                    .border_b_1()
-                    .border_color(cx.theme().colors.border)
                     .child(
                         Button::new(format!("use-source-{}", index.unwrap_or(usize::MAX)))
                             .ghost()
