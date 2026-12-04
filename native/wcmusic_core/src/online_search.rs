@@ -1081,11 +1081,16 @@ fn parse_rankings(
                 ),
                 OnlineSearchChannel::Kuwo => return None,
             };
+            let artwork_uri = if channel == OnlineSearchChannel::Kugou {
+                kugou_artwork(artwork)
+            } else {
+                secure_url(artwork)
+            };
             Some(PlatformRanking {
                 id,
                 name,
                 channel,
-                artwork_uri: secure_url(artwork),
+                artwork_uri,
             })
         })
         .collect())
@@ -1611,6 +1616,10 @@ fn secure_url(value: Option<String>) -> Option<String> {
     value.map(|value| value.replacen("http://", "https://", 1))
 }
 
+fn kugou_artwork(value: Option<String>) -> Option<String> {
+    secure_url(value.map(|value| value.replace("{size}", "400")))
+}
+
 /// 酷我搜索接口的 `web_albumpic_short` 是 `120/xx/xx/xxx.jpg` 这样的相对路径，
 /// 需要补全酷我 CDN 前缀；同时兼容完整地址和 `//host/path` 协议相对地址。
 fn kuwo_artwork(value: Option<String>) -> Option<String> {
@@ -1733,6 +1742,22 @@ mod tests {
         .unwrap();
         assert_eq!(rankings[0].id, "19723756");
         assert_eq!(rankings[0].artwork_uri.as_deref(), Some("https://cover"));
+
+        let rankings = parse_rankings(
+            OnlineSearchChannel::Kugou,
+            &serde_json::json!({
+                "data": {"info": [{
+                    "rankid": 8888,
+                    "rankname": "TOP500",
+                    "imgurl": "http://imge.kugou.com/mcommon/{size}/cover.png"
+                }]}
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            rankings[0].artwork_uri.as_deref(),
+            Some("https://imge.kugou.com/mcommon/400/cover.png")
+        );
 
         let tracks = parse_ranking_tracks(
             OnlineSearchChannel::Kugou,
