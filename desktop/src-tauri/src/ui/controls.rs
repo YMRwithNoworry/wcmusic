@@ -64,6 +64,7 @@ pub(super) struct Button {
     label: Option<SharedString>,
     aria_label: Option<SharedString>,
     icon: Option<IconName>,
+    icon_filled: bool,
     tooltip: Option<SharedString>,
     variant: ButtonVariant,
     custom: Option<ButtonStyle>,
@@ -82,6 +83,7 @@ impl Button {
             label: None,
             aria_label: None,
             icon: None,
+            icon_filled: false,
             tooltip: None,
             variant: ButtonVariant::Secondary,
             custom: None,
@@ -104,6 +106,11 @@ impl Button {
 
     pub(super) fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub(super) fn filled_icon(mut self) -> Self {
+        self.icon_filled = true;
         self
     }
 
@@ -198,6 +205,26 @@ impl RenderOnce for Button {
             .clone()
             .or_else(|| self.aria_label.clone())
             .or_else(|| self.tooltip.clone());
+        let icon_size = if self.height > px(32.) {
+            IconSize::Md
+        } else {
+            IconSize::Sm
+        };
+        let icon = self.icon.map(|name| {
+            if self.icon_filled && name == IconName::Heart {
+                svg()
+                    .data(include_bytes!("heart-filled.svg"))
+                    .size(cx.theme().icon_size(icon_size))
+                    .flex_none()
+                    .text_color(style.foreground)
+                    .into_any_element()
+            } else {
+                Icon::new(name)
+                    .size(icon_size)
+                    .color(style.foreground)
+                    .into_any_element()
+            }
+        });
         let mut button = h_flex()
             .id(self.id)
             .role(Role::Button)
@@ -216,14 +243,7 @@ impl RenderOnce for Button {
                 px(15.)
             })
             .when_some(name, |button, name| button.aria_label(name))
-            .when_some(self.icon, |button, name| {
-                let size = if self.height > px(32.) {
-                    IconSize::Md
-                } else {
-                    IconSize::Sm
-                };
-                button.child(Icon::new(name).size(size).color(style.foreground))
-            })
+            .when_some(icon, |button, icon| button.child(icon))
             .children(self.label)
             .children(self.content)
             .when_some(self.tooltip, |button, tip| {

@@ -1096,10 +1096,10 @@ impl Desktop {
                                         "收藏歌单"
                                     })
                                     .when(is_saved, |button| {
-                                        button.custom(
+                                        button.filled_icon().custom(
                                             ButtonStyle::new(cx)
                                                 .color(transparent_black())
-                                                .foreground(cx.theme().colors.accent)
+                                                .foreground(cx.theme().colors.danger)
                                                 .hover(cx.theme().colors.selection)
                                                 .active(cx.theme().colors.selection),
                                         )
@@ -2017,10 +2017,10 @@ impl Desktop {
                             .icon(IconName::Heart)
                             .tooltip(if favorite { "取消收藏" } else { "收藏" })
                             .when(favorite, |button| {
-                                button.custom(
+                                button.filled_icon().custom(
                                     ButtonStyle::new(cx)
                                         .color(transparent_black())
-                                        .foreground(cx.theme().colors.accent)
+                                        .foreground(cx.theme().colors.danger)
                                         .hover(cx.theme().colors.selection)
                                         .active(cx.theme().colors.selection),
                                 )
@@ -2286,10 +2286,10 @@ impl Desktop {
                             .tooltip(if favorite { "取消收藏" } else { "收藏" })
                             .disabled(current.is_none())
                             .when(favorite, |button| {
-                                button.custom(
+                                button.filled_icon().custom(
                                     ButtonStyle::new(cx)
                                         .color(transparent_black())
-                                        .foreground(cx.theme().colors.accent)
+                                        .foreground(cx.theme().colors.danger)
                                         .hover(cx.theme().colors.selection)
                                         .active(cx.theme().colors.selection),
                                 )
