@@ -39,6 +39,10 @@ pub(crate) use theme::apply_brand_theme;
 
 const NOW_PLAYING_LYRIC_ROW_HEIGHT: f32 = 78.0;
 const NOW_PLAYING_LYRIC_TOP_PADDING: f32 = 280.0;
+const TRACK_INDEX_COLUMN_WIDTH: f32 = 28.0;
+const TRACK_ALBUM_COLUMN_WIDTH: f32 = 160.0;
+const TRACK_DURATION_COLUMN_WIDTH: f32 = 44.0;
+const TRACK_FAVORITE_COLUMN_WIDTH: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -1297,6 +1301,51 @@ impl Desktop {
                     )
                     .child(self.render_channel(cx)),
             )
+            .when(!self.search_results.is_empty(), |view| {
+                view.child(
+                    h_flex()
+                        .h(px(30.))
+                        .items_center()
+                        .gap_2()
+                        .px_1()
+                        .border_b_1()
+                        .border_color(cx.theme().colors.border)
+                        .child(div().w(px(TRACK_INDEX_COLUMN_WIDTH)).flex_shrink_0())
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_3()
+                                .px_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .text_color(cx.theme().colors.fg_muted)
+                                        .child("歌曲"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(TRACK_ALBUM_COLUMN_WIDTH))
+                                        .flex_shrink_0()
+                                        .text_sm()
+                                        .text_color(cx.theme().colors.fg_muted)
+                                        .child("专辑"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(TRACK_DURATION_COLUMN_WIDTH))
+                                        .flex_shrink_0()
+                                        .text_right()
+                                        .text_sm()
+                                        .text_color(cx.theme().colors.fg_muted)
+                                        .child("时长"),
+                                ),
+                        )
+                        .child(div().w(px(TRACK_FAVORITE_COLUMN_WIDTH)).flex_shrink_0()),
+                )
+            })
             .children(self.track_rows(&self.search_results, "search", cx))
             .when(self.search_results.is_empty() && !self.busy, |view| {
                 view.child(
@@ -1851,6 +1900,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let queue: Arc<[Track]> = tracks.into();
+        let is_search = namespace == "search";
         tracks
             .iter()
             .cloned()
@@ -1964,7 +2014,8 @@ impl Desktop {
                     .border_color(cx.theme().colors.border)
                     .child(
                         div()
-                            .w(px(28.))
+                            .w(px(TRACK_INDEX_COLUMN_WIDTH))
+                            .flex_shrink_0()
                             .text_sm()
                             .text_color(cx.theme().colors.fg_muted)
                             .child(format!("{:02}", index + 1)),
@@ -1983,11 +2034,12 @@ impl Desktop {
                                 h_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .justify_between()
+                                    .when(!is_search, |view| view.justify_between())
                                     .gap_3()
                                     .child(
                                         v_flex()
                                             .min_w_0()
+                                            .when(is_search, |view| view.flex_1())
                                             .gap_1()
                                             .child(div().truncate().text_base().child(title))
                                             .child(
@@ -2000,7 +2052,9 @@ impl Desktop {
                                     )
                                     .child(
                                         div()
-                                            .w(px(160.))
+                                            .w(px(TRACK_ALBUM_COLUMN_WIDTH))
+                                            .flex_shrink_0()
+                                            .min_w_0()
                                             .truncate()
                                             .text_sm()
                                             .text_color(cx.theme().colors.fg_muted)
@@ -2008,7 +2062,8 @@ impl Desktop {
                                     )
                                     .child(
                                         div()
-                                            .w(px(44.))
+                                            .w(px(TRACK_DURATION_COLUMN_WIDTH))
+                                            .flex_shrink_0()
                                             .text_right()
                                             .text_sm()
                                             .text_color(cx.theme().colors.fg_muted)
@@ -2020,6 +2075,7 @@ impl Desktop {
                         Button::new(format!("{namespace}-save-{id}"))
                             .ghost()
                             .small()
+                            .w(px(TRACK_FAVORITE_COLUMN_WIDTH))
                             .icon(IconName::Heart)
                             .tooltip(if favorite { "取消收藏" } else { "收藏" })
                             .when(favorite, |button| {
