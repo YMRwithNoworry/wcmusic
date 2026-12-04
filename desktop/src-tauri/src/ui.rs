@@ -874,26 +874,31 @@ impl Desktop {
     }
 
     fn render_channel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let desktop = cx.weak_entity();
-        let menu = OnlineSearchChannel::ALL
-            .into_iter()
-            .fold(Menu::new(), |menu, channel| {
-                let desktop = desktop.clone();
-                menu.item(
-                    MenuItem::radio(channel.label(), channel == self.channel).on_click(
-                        move |_, cx| {
-                            let _ = desktop.update(cx, |this, cx| this.set_channel(channel, cx));
-                        },
-                    ),
-                )
-            });
-        Button::new("channel-picker")
-            .ghost()
-            .small()
-            .label(self.channel.label())
-            .icon(IconName::ChevronDown)
-            .tooltip("选择音源")
-            .menu(menu)
+        h_flex()
+            .items_center()
+            .gap_1()
+            .children(OnlineSearchChannel::ALL.into_iter().map(|channel| {
+                let selected = channel == self.channel;
+                Button::new(format!("channel-{channel:?}"))
+                    .small()
+                    .label(channel.label())
+                    .custom(
+                        ButtonStyle::new(cx)
+                            .color(if selected {
+                                cx.theme().colors.selection
+                            } else {
+                                transparent_black()
+                            })
+                            .foreground(if selected {
+                                theme::selected_text(cx.theme().is_dark())
+                            } else {
+                                cx.theme().colors.fg_muted
+                            })
+                            .hover(cx.theme().colors.selection)
+                            .active(cx.theme().colors.selection),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_channel(channel, cx)))
+            }))
     }
 
     fn render_home(&self, cx: &mut Context<Self>) -> impl IntoElement {
