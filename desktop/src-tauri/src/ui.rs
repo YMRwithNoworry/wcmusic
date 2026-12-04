@@ -991,6 +991,7 @@ impl Desktop {
         let playlist_columns =
             h_flex()
                 .w_full()
+                .items_start()
                 .gap_3()
                 .children(columns.into_iter().map(|cards| {
                     v_flex()
