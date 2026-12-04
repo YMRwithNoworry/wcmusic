@@ -260,6 +260,22 @@ pub struct LyricLine {
     pub translation: Option<String>,
 }
 
+/// Returns the UTF-8 byte length of the character prefix covered by karaoke progress.
+pub(crate) fn lyric_prefix_byte_len(text: &str, progress: f32) -> usize {
+    if progress <= 0.0 || text.is_empty() {
+        return 0;
+    }
+    if progress >= 1.0 {
+        return text.len();
+    }
+
+    let character_count = text.chars().count();
+    let highlighted_count = (character_count as f32 * progress).floor() as usize;
+    text.char_indices()
+        .nth(highlighted_count)
+        .map_or(text.len(), |(byte_index, _)| byte_index)
+}
+
 impl LyricLine {
     fn new(time_ms: u64, text: String, translation: Option<String>) -> Self {
         Self {
@@ -1264,6 +1280,15 @@ fn next_palette_color(palette: &[u32], current: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn karaoke_prefix_respects_utf8_character_boundaries() {
+        let text = "你好啊";
+
+        assert_eq!(lyric_prefix_byte_len(text, 0.0), 0);
+        assert_eq!(lyric_prefix_byte_len(text, 0.5), "你".len());
+        assert_eq!(lyric_prefix_byte_len(text, 1.0), text.len());
+    }
 
     /// 桌面歌词的位置外推：补齐 250ms 回调之间的空档，但不能无限往前猜。
     #[test]

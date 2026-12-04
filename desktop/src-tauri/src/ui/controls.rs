@@ -62,6 +62,7 @@ pub(super) struct Button {
     style: StyleRefinement,
     content: Vec<AnyElement>,
     label: Option<SharedString>,
+    aria_label: Option<SharedString>,
     icon: Option<IconName>,
     tooltip: Option<SharedString>,
     variant: ButtonVariant,
@@ -79,6 +80,7 @@ impl Button {
             style: StyleRefinement::default(),
             content: Vec::new(),
             label: None,
+            aria_label: None,
             icon: None,
             tooltip: None,
             variant: ButtonVariant::Secondary,
@@ -92,6 +94,11 @@ impl Button {
 
     pub(super) fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    pub(super) fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
         self
     }
 
@@ -186,7 +193,11 @@ impl RenderOnce for Button {
             }
         }
         let icon_only = self.icon.is_some() && self.label.is_none() && self.content.is_empty();
-        let name = self.label.clone().or_else(|| self.tooltip.clone());
+        let name = self
+            .label
+            .clone()
+            .or_else(|| self.aria_label.clone())
+            .or_else(|| self.tooltip.clone());
         let mut button = h_flex()
             .id(self.id)
             .role(Role::Button)

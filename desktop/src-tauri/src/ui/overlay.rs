@@ -595,7 +595,7 @@ fn paint_text(
         weight: drawing.font_weight,
         ..font(drawing.font_family.clone())
     };
-    let highlight_prefix = prefix_byte_len(&text, karaoke_progress);
+    let highlight_prefix = crate::lyrics::lyric_prefix_byte_len(&text, karaoke_progress);
     let make_run = |len: usize, color: Hsla| TextRun {
         len,
         font: font.clone(),
@@ -666,20 +666,6 @@ fn paint_text(
         window,
         cx,
     );
-}
-
-fn prefix_byte_len(text: &str, progress: f32) -> usize {
-    if progress <= 0.0 || text.is_empty() {
-        return 0;
-    }
-    if progress >= 1.0 {
-        return text.len();
-    }
-    let char_count = text.chars().count();
-    let count = (char_count as f32 * progress).floor() as usize;
-    text.char_indices()
-        .nth(count)
-        .map_or(text.len(), |(byte_ix, _)| byte_ix)
 }
 
 fn color(rgb: u32, alpha: f32) -> Hsla {
