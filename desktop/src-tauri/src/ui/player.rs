@@ -237,33 +237,16 @@ impl Player {
                 let result = cx
                     .background_spawn(async move { lyrics::fetch_lyrics(&track, proxy) })
                     .await;
-                let Ok(lines) = this.update(cx, |this, cx| {
+                let _ = this.update(cx, |this, cx| {
                     this.lyrics_loading = false;
-                    let translation = match result {
-                        Ok(lines) => {
-                            this.lines = lines;
-                            (!this.lines.is_empty()).then(|| this.lines.clone())
-                        }
+                    match result {
+                        Ok(lines) => this.lines = lines,
                         Err(error) => {
                             this.lyrics_error = Some(error);
-                            None
                         }
                     };
                     cx.notify();
-                    translation
-                }) else {
-                    return;
-                };
-                let Some(lines) = lines else { return };
-                if let Ok(translated) = cx
-                    .background_spawn(async move { lyrics::translate_lyrics(lines, proxy) })
-                    .await
-                {
-                    let _ = this.update(cx, |this, cx| {
-                        this.lines = translated;
-                        cx.notify();
-                    });
-                }
+                });
             })
         });
         cx.notify();
