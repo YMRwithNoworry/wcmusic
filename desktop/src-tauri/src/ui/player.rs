@@ -67,20 +67,16 @@ impl Player {
             return;
         };
         let settings = self.state.settings();
-        let scripts = self.state.with_sources(|sources| {
-            if settings.aggregate_sources {
-                sources.scripts()
-            } else {
-                vec![sources.active_script().to_owned()]
-            }
-        });
+        let (scripts, aggregate_sources) = self
+            .state
+            .with_sources(|sources| sources.playback_sources(settings.aggregate_sources));
         let request = self.state.with_playback(|player| {
             player.play(
                 track.clone(),
                 settings.quality_index,
                 settings.use_network_proxy,
                 scripts.into(),
-                settings.aggregate_sources,
+                aggregate_sources,
             )
         });
         match request {

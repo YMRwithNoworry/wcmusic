@@ -11,199 +11,39 @@ pub fn built_in_script() -> &'static str {
     include_str!("../../../assets/sources/yuxi_final_source.js")
 }
 
-/// 额外打包的洛雪音源；列表和脚本都在编译时嵌入，不会在启动时执行或校验。
-struct BundledSource {
-    id: &'static str,
-    category: &'static str,
-    name: &'static str,
-    script: &'static str,
-}
-
-const BUNDLED_SOURCES: [BundledSource; 29] = [
-    BundledSource {
-        id: "一般/非常刀 v5.js",
-        category: "一般",
-        name: "非常刀 v5",
-        script: include_str!("../../../assets/sources/v261202/一般/非常刀 v5.js"),
-    },
-    BundledSource {
-        id: "一般/幻音音源 v3.js",
-        category: "一般",
-        name: "幻音音源 v3",
-        script: include_str!("../../../assets/sources/v261202/一般/幻音音源 v3.js"),
-    },
-    BundledSource {
-        id: "一般/杰翔聚合音源V2.3.0（QQ用不了）.js",
-        category: "一般",
-        name: "杰翔聚合音源V2.3.0（QQ用不了）",
-        script: include_str!(
-            "../../../assets/sources/v261202/一般/杰翔聚合音源V2.3.0（QQ用不了）.js"
-        ),
-    },
-    BundledSource {
-        id: "一般/聚合API接口 (CF) v3.js",
-        category: "一般",
-        name: "聚合API接口 (CF) v3",
-        script: include_str!("../../../assets/sources/v261202/一般/聚合API接口 (CF) v3.js"),
-    },
-    BundledSource {
-        id: "一般/念心音源 v1.0.2.js",
-        category: "一般",
-        name: "念心音源 v1.0.2",
-        script: include_str!("../../../assets/sources/v261202/一般/念心音源 v1.0.2.js"),
-    },
-    BundledSource {
-        id: "一般/轻量音源_多源并行（酷我哇网易云无损+其他mp3）.js",
-        category: "一般",
-        name: "轻量音源_多源并行（酷我哇网易云无损+其他mp3）",
-        script: include_str!(
-            "../../../assets/sources/v261202/一般/轻量音源_多源并行（酷我哇网易云无损+其他mp3）.js"
-        ),
-    },
-    BundledSource {
-        id: "一般/全豆要-聚合音源-V4.1（酷狗挂了）.js",
-        category: "一般",
-        name: "全豆要-聚合音源-V4.1（酷狗挂了）",
-        script: include_str!(
-            "../../../assets/sources/v261202/一般/全豆要-聚合音源-V4.1（酷狗挂了）.js"
-        ),
-    },
-    BundledSource {
-        id: "一般/收集の聚合接口.js",
-        category: "一般",
-        name: "收集の聚合接口",
-        script: include_str!("../../../assets/sources/v261202/一般/收集の聚合接口.js"),
-    },
-    BundledSource {
-        id: "一般/溯音音源_v1.js",
-        category: "一般",
-        name: "溯音音源_v1",
-        script: include_str!("../../../assets/sources/v261202/一般/溯音音源_v1.js"),
-    },
-    BundledSource {
-        id: "一般/统一音乐源.js",
-        category: "一般",
-        name: "统一音乐源",
-        script: include_str!("../../../assets/sources/v261202/一般/统一音乐源.js"),
-    },
-    BundledSource {
-        id: "一般/稳定版音源 v1.0.3.js",
-        category: "一般",
-        name: "稳定版音源 v1.0.3",
-        script: include_str!("../../../assets/sources/v261202/一般/稳定版音源 v1.0.3.js"),
-    },
-    BundledSource {
-        id: "一般/西瓜聚合.js",
-        category: "一般",
-        name: "西瓜聚合",
-        script: include_str!("../../../assets/sources/v261202/一般/西瓜聚合.js"),
-    },
-    BundledSource {
-        id: "一般/屿溪终章修复V1.js",
-        category: "一般",
-        name: "屿溪终章修复V1",
-        script: include_str!("../../../assets/sources/v261202/一般/屿溪终章修复V1.js"),
-    },
-    BundledSource {
-        id: "一般/aya音源v1.0.2（QQ无法下载）.js",
-        category: "一般",
-        name: "aya音源v1.0.2（QQ无法下载）",
-        script: include_str!("../../../assets/sources/v261202/一般/aya音源v1.0.2（QQ无法下载）.js"),
-    },
-    BundledSource {
-        id: "一般/fish-music1.9.0.js",
-        category: "一般",
-        name: "fish-music1.9.0",
-        script: include_str!("../../../assets/sources/v261202/一般/fish-music1.9.0.js"),
-    },
-    BundledSource {
-        id: "一般/gdstudio音乐源 v1.0.1（仅支持网易）.js",
-        category: "一般",
-        name: "gdstudio音乐源 v1.0.1（仅支持网易）",
-        script: include_str!(
-            "../../../assets/sources/v261202/一般/gdstudio音乐源 v1.0.1（仅支持网易）.js"
-        ),
-    },
-    BundledSource {
-        id: "一般/Huibq v1.2.0.js",
-        category: "一般",
-        name: "Huibq v1.2.0",
-        script: include_str!("../../../assets/sources/v261202/一般/Huibq v1.2.0.js"),
-    },
-    BundledSource {
-        id: "一般/HYWmusic_公益版V1.2.0.js",
-        category: "一般",
-        name: "HYWmusic_公益版V1.2.0",
-        script: include_str!("../../../assets/sources/v261202/一般/HYWmusic_公益版V1.2.0.js"),
-    },
-    BundledSource {
-        id: "一般/lx-玉宁熙1.2.5.js",
-        category: "一般",
-        name: "lx-玉宁熙1.2.5",
-        script: include_str!("../../../assets/sources/v261202/一般/lx-玉宁熙1.2.5.js"),
-    },
-    BundledSource {
-        id: "一般/stellarwave-v0.0.14.js",
-        category: "一般",
-        name: "stellarwave-v0.0.14",
-        script: include_str!("../../../assets/sources/v261202/一般/stellarwave-v0.0.14.js"),
-    },
-    BundledSource {
-        id: "一般/stellarwave-v4.0.2.js",
-        category: "一般",
-        name: "stellarwave-v4.0.2",
-        script: include_str!("../../../assets/sources/v261202/一般/stellarwave-v4.0.2.js"),
-    },
-    BundledSource {
-        id: "优质/安妮独家音源 v5.js",
-        category: "优质",
-        name: "安妮独家音源 v5",
-        script: include_str!("../../../assets/sources/v261202/优质/安妮独家音源 v5.js"),
-    },
-    BundledSource {
-        id: "优质/独家音源-v8.js",
-        category: "优质",
-        name: "独家音源-v8",
-        script: include_str!("../../../assets/sources/v261202/优质/独家音源-v8.js"),
-    },
-    BundledSource {
-        id: "优质/回避聚合V0.0.1.js",
-        category: "优质",
-        name: "回避聚合V0.0.1",
-        script: include_str!("../../../assets/sources/v261202/优质/回避聚合V0.0.1.js"),
-    },
-    BundledSource {
-        id: "优质/裤佬SVIP音源(二改整合版) v3.1.0.js",
-        category: "优质",
-        name: "裤佬SVIP音源(二改整合版) v3.1.0",
-        script: include_str!(
-            "../../../assets/sources/v261202/优质/裤佬SVIP音源(二改整合版) v3.1.0.js"
-        ),
-    },
-    BundledSource {
-        id: "优质/墨澜音乐源v2.4.0.js",
-        category: "优质",
-        name: "墨澜音乐源v2.4.0",
-        script: include_str!("../../../assets/sources/v261202/优质/墨澜音乐源v2.4.0.js"),
-    },
-    BundledSource {
-        id: "优质/栖弦Dev1.1.2蛊.js",
-        category: "优质",
-        name: "栖弦Dev1.1.2蛊",
-        script: include_str!("../../../assets/sources/v261202/优质/栖弦Dev1.1.2蛊.js"),
-    },
-    BundledSource {
-        id: "优质/星海音乐源 v3.2.22.js",
-        category: "优质",
-        name: "星海音乐源 v3.2.22",
-        script: include_str!("../../../assets/sources/v261202/优质/星海音乐源 v3.2.22.js"),
-    },
-    BundledSource {
-        id: "优质/HelloWorld音源(中秋快乐).js",
-        category: "优质",
-        name: "HelloWorld音源(中秋快乐)",
-        script: include_str!("../../../assets/sources/v261202/优质/HelloWorld音源(中秋快乐).js"),
-    },
+/// 额外打包的洛雪音源；播放时与原内置脚本一起参与“内部音乐”聚合。
+const BUNDLED_SOURCES: [&str; 29] = [
+    include_str!("../../../assets/sources/v261202/一般/非常刀 v5.js"),
+    include_str!("../../../assets/sources/v261202/一般/幻音音源 v3.js"),
+    include_str!("../../../assets/sources/v261202/一般/杰翔聚合音源V2.3.0（QQ用不了）.js"),
+    include_str!("../../../assets/sources/v261202/一般/聚合API接口 (CF) v3.js"),
+    include_str!("../../../assets/sources/v261202/一般/念心音源 v1.0.2.js"),
+    include_str!(
+        "../../../assets/sources/v261202/一般/轻量音源_多源并行（酷我哇网易云无损+其他mp3）.js"
+    ),
+    include_str!("../../../assets/sources/v261202/一般/全豆要-聚合音源-V4.1（酷狗挂了）.js"),
+    include_str!("../../../assets/sources/v261202/一般/收集の聚合接口.js"),
+    include_str!("../../../assets/sources/v261202/一般/溯音音源_v1.js"),
+    include_str!("../../../assets/sources/v261202/一般/统一音乐源.js"),
+    include_str!("../../../assets/sources/v261202/一般/稳定版音源 v1.0.3.js"),
+    include_str!("../../../assets/sources/v261202/一般/西瓜聚合.js"),
+    include_str!("../../../assets/sources/v261202/一般/屿溪终章修复V1.js"),
+    include_str!("../../../assets/sources/v261202/一般/aya音源v1.0.2（QQ无法下载）.js"),
+    include_str!("../../../assets/sources/v261202/一般/fish-music1.9.0.js"),
+    include_str!("../../../assets/sources/v261202/一般/gdstudio音乐源 v1.0.1（仅支持网易）.js"),
+    include_str!("../../../assets/sources/v261202/一般/Huibq v1.2.0.js"),
+    include_str!("../../../assets/sources/v261202/一般/HYWmusic_公益版V1.2.0.js"),
+    include_str!("../../../assets/sources/v261202/一般/lx-玉宁熙1.2.5.js"),
+    include_str!("../../../assets/sources/v261202/一般/stellarwave-v0.0.14.js"),
+    include_str!("../../../assets/sources/v261202/一般/stellarwave-v4.0.2.js"),
+    include_str!("../../../assets/sources/v261202/优质/安妮独家音源 v5.js"),
+    include_str!("../../../assets/sources/v261202/优质/独家音源-v8.js"),
+    include_str!("../../../assets/sources/v261202/优质/回避聚合V0.0.1.js"),
+    include_str!("../../../assets/sources/v261202/优质/裤佬SVIP音源(二改整合版) v3.1.0.js"),
+    include_str!("../../../assets/sources/v261202/优质/墨澜音乐源v2.4.0.js"),
+    include_str!("../../../assets/sources/v261202/优质/栖弦Dev1.1.2蛊.js"),
+    include_str!("../../../assets/sources/v261202/优质/星海音乐源 v3.2.22.js"),
+    include_str!("../../../assets/sources/v261202/优质/HelloWorld音源(中秋快乐).js"),
 ];
 
 /// 平台代号：只有这四个平台能解析整曲地址。
@@ -245,8 +85,6 @@ pub enum SourceId {
     /// 原有的屿溪默认音源。
     #[default]
     Default,
-    /// 编译进应用的脚本，以相对路径区分。
-    Bundled(&'static str),
     /// 本次运行期间导入的脚本。
     Imported(u64),
 }
@@ -259,7 +97,6 @@ impl SourceId {
     pub fn ui_key(self) -> String {
         match self {
             Self::Default => "default".to_owned(),
-            Self::Bundled(path) => format!("bundled-{path}"),
             Self::Imported(id) => format!("imported-{id}"),
         }
     }
@@ -301,54 +138,53 @@ impl SourceStore {
         Self::default()
     }
 
-    /// 当前生效的脚本。
-    pub fn active_script(&self) -> &str {
-        match self.active {
-            SourceId::Default => built_in_script(),
-            SourceId::Bundled(id) => bundled_source(id)
-                .map(|source| source.script)
-                .unwrap_or_else(built_in_script),
-            SourceId::Imported(id) => match self.imported.iter().find(|source| source.id == id) {
-                Some(source) => source.script.as_str(),
-                None => built_in_script(),
-            },
-        }
-    }
-
     /// 返回当前音源库的脚本快照，供后台并发解析使用。
     ///
     /// 脚本会被复制到拥有所有权的 `String` 中，异步任务因此不需要持有音源库锁。
     pub fn scripts(&self) -> Vec<String> {
-        let mut scripts = Vec::with_capacity(BUNDLED_SOURCES.len() + self.imported.len() + 1);
-        scripts.push(built_in_script().to_owned());
-        scripts.extend(
-            BUNDLED_SOURCES
-                .iter()
-                .map(|source| source.script.to_owned()),
-        );
+        let mut scripts = self.built_in_scripts();
         scripts.extend(self.imported.iter().map(|source| source.script.clone()));
         scripts
     }
 
-    /// 列表：原有默认音源、打包音源、用户导入音源。
+    /// 根据当前选择生成播放脚本快照及是否并发聚合。
+    ///
+    /// 选择“内部音乐”时只聚合随软件打包的脚本。全局聚合开关会额外纳入导入音源。
+    pub fn playback_sources(&self, aggregate_sources: bool) -> (Vec<String>, bool) {
+        if aggregate_sources {
+            return (self.scripts(), true);
+        }
+
+        match self.active {
+            SourceId::Default => (self.built_in_scripts(), true),
+            SourceId::Imported(id) => {
+                let script = self
+                    .imported
+                    .iter()
+                    .find(|source| source.id == id)
+                    .map(|source| source.script.clone())
+                    .unwrap_or_else(|| built_in_script().to_owned());
+                (vec![script], false)
+            }
+        }
+    }
+
+    fn built_in_scripts(&self) -> Vec<String> {
+        let mut scripts = Vec::with_capacity(BUNDLED_SOURCES.len() + 1);
+        scripts.push(built_in_script().to_owned());
+        scripts.extend(BUNDLED_SOURCES.iter().map(|script| (*script).to_owned()));
+        scripts
+    }
+
+    /// 列表：一个合并的内置音源和用户导入音源。
     pub fn list(&self) -> Vec<SourceView> {
         let mut views = vec![SourceView {
             id: SourceId::Default,
-            category: Some("默认".to_owned()),
-            name: "内置音源（屿溪-终章）".to_owned(),
+            category: None,
+            name: "内部音乐".to_owned(),
             active: self.active == SourceId::Default,
             capabilities: Vec::new(),
         }];
-        for source in &BUNDLED_SOURCES {
-            let id = SourceId::Bundled(source.id);
-            views.push(SourceView {
-                id,
-                category: Some(source.category.to_owned()),
-                name: source.name.to_owned(),
-                active: self.active == id,
-                capabilities: Vec::new(),
-            });
-        }
         for source in &self.imported {
             let id = SourceId::Imported(source.id);
             views.push(SourceView {
@@ -420,7 +256,6 @@ impl SourceStore {
     pub fn select(&mut self, id: SourceId) -> Result<(), String> {
         let exists = match id {
             SourceId::Default => true,
-            SourceId::Bundled(id) => bundled_source(id).is_some(),
             SourceId::Imported(id) => self.imported.iter().any(|source| source.id == id),
         };
         if !exists {
@@ -429,10 +264,6 @@ impl SourceStore {
         self.active = id;
         Ok(())
     }
-}
-
-fn bundled_source(id: &str) -> Option<&'static BundledSource> {
-    BUNDLED_SOURCES.iter().find(|source| source.id == id)
 }
 
 /// 从文件导入：读文本 → 校验 → 存下并设为当前音源。
@@ -451,58 +282,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_built_in_script_is_active_by_default() {
+    fn internal_music_is_the_default_and_aggregates_embedded_scripts() {
         let store = SourceStore::new();
-        assert_eq!(store.active_script(), built_in_script());
-        assert_eq!(store.scripts().len(), BUNDLED_SOURCES.len() + 1);
+        let (scripts, aggregate) = store.playback_sources(false);
+        assert!(aggregate);
+        assert_eq!(scripts.len(), BUNDLED_SOURCES.len() + 1);
+        assert_eq!(scripts[0], built_in_script());
         let list = store.list();
-        assert_eq!(list.len(), BUNDLED_SOURCES.len() + 1);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "内部音乐");
         assert!(list[0].active);
         assert_eq!(list[0].id, SourceId::Default);
     }
 
     #[test]
-    fn all_bundled_scripts_are_available_and_selectable() {
-        let mut store = SourceStore::new();
+    fn all_bundled_scripts_are_included_in_internal_music() {
+        let store = SourceStore::new();
+        let (scripts, aggregate) = store.playback_sources(false);
         let list = store.list();
 
         assert_eq!(BUNDLED_SOURCES.len(), 29);
-        assert_eq!(list.len(), 30);
-        assert_eq!(
-            list.iter()
-                .filter(|source| source.category.as_deref() == Some("一般"))
-                .count(),
-            21
-        );
-        assert_eq!(
-            list.iter()
-                .filter(|source| source.category.as_deref() == Some("优质"))
-                .count(),
-            8
-        );
+        assert_eq!(list.len(), 1);
+        assert!(aggregate);
+        assert_eq!(scripts.len(), 30);
 
-        for source in &BUNDLED_SOURCES {
-            assert!(
-                !source.script.is_empty(),
-                "{} should be embedded",
-                source.id
-            );
-            let id = SourceId::Bundled(source.id);
-            store.select(id).expect("打包音源应当可选");
-            assert_eq!(store.active_script(), source.script);
+        for script in BUNDLED_SOURCES {
+            assert!(!script.is_empty(), "bundled script should be embedded");
+            assert!(scripts.iter().any(|candidate| candidate == script));
         }
     }
 
     #[test]
-    fn bundled_sources_cannot_be_removed() {
+    fn imported_sources_remain_individually_selectable() {
+        let mut store = SourceStore::new();
+        let imported = store
+            .import("测试音源".to_owned(), built_in_script().to_owned())
+            .expect("内置脚本应当能通过校验");
+
+        store.select(SourceId::Default).expect("选择内部音乐");
+        let (scripts, aggregate) = store.playback_sources(false);
+        assert!(aggregate);
+        assert_eq!(scripts.len(), 30);
+
+        store.select(imported.id).expect("选择导入音源");
+        let (scripts, aggregate) = store.playback_sources(false);
+        assert!(!aggregate);
+        assert_eq!(scripts, vec![built_in_script().to_owned()]);
+    }
+
+    #[test]
+    fn aggregate_mode_includes_imported_sources_with_internal_music() {
+        let mut store = SourceStore::new();
+        store
+            .import("测试音源".to_owned(), built_in_script().to_owned())
+            .expect("内置脚本应当能通过校验");
+
+        let (scripts, aggregate) = store.playback_sources(true);
+        assert!(aggregate);
+        assert_eq!(scripts.len(), 31);
+    }
+
+    #[test]
+    fn internal_music_cannot_be_removed() {
         let mut store = SourceStore::new();
         assert!(store.remove(SourceId::Default).is_err());
-        assert!(
-            store
-                .remove(SourceId::Bundled(BUNDLED_SOURCES[0].id))
-                .is_err()
-        );
-        assert_eq!(store.list().len(), 30);
+        assert_eq!(store.list().len(), 1);
     }
 
     #[test]
@@ -513,7 +357,7 @@ mod tests {
             .expect("内置脚本应当能通过校验");
         let id = view.id;
         assert!(view.active);
-        assert_eq!(store.list().len(), 31);
+        assert_eq!(store.list().len(), 2);
         assert!(store.list().last().unwrap().active, "导入后应当切到新音源");
 
         store.select(SourceId::Default).expect("切回默认音源");
@@ -522,14 +366,13 @@ mod tests {
         assert!(store.list().last().unwrap().active);
 
         store.remove(id).expect("删除导入的音源");
-        assert_eq!(store.list().len(), 30);
+        assert_eq!(store.list().len(), 1);
         assert!(store.list()[0].active, "删掉当前音源后退回内置");
     }
 
     #[test]
     fn selecting_a_missing_source_is_rejected() {
         let mut store = SourceStore::new();
-        assert!(store.select(SourceId::Bundled("missing.js")).is_err());
         assert!(store.select(SourceId::Imported(u64::MAX)).is_err());
         assert!(store.remove(SourceId::Imported(u64::MAX)).is_err());
     }
