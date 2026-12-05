@@ -391,12 +391,16 @@ impl Render for OverlayView {
             .when(!drawing.hidden, |surface| {
                 surface.window_control_area(WindowControlArea::Drag)
             })
-            .child(canvas(
-                |bounds, _, _| bounds,
-                move |bounds, _, window, cx| {
-                    paint_drawing(bounds, drawing, window, cx);
-                },
-            ));
+            // 画布没有固有尺寸，必须填满歌词窗口才能按真实高度计算行距。
+            .child(
+                canvas(
+                    |bounds, _, _| bounds,
+                    move |bounds, _, window, cx| {
+                        paint_drawing(bounds, drawing, window, cx);
+                    },
+                )
+                .size_full(),
+            );
         if let Some(close) = close {
             surface = surface.child(div().absolute().top_2().right_2().child(close));
         }
