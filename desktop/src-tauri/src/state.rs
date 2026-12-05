@@ -28,7 +28,7 @@ impl AppState {
         Self {
             settings: Mutex::new(settings),
             playback: Mutex::new(playback),
-            sources: Mutex::new(SourceStore::new()),
+            sources: Mutex::new(SourceStore::load()),
             hotkeys: Mutex::new(None),
         }
     }
