@@ -16,7 +16,7 @@ use base64::Engine as _;
 use regex::Regex;
 use serde_json::Value;
 
-use wcmusic_core::{Track, TrackSource};
+use wcmusic_core::{OnlineSearchChannel, Track, TrackSource, search_online_with_proxy};
 
 const LYRICS_MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -432,12 +432,16 @@ fn parse_lrc_lines(content: &str) -> Vec<LyricLine> {
 }
 
 pub fn fetch_lyrics(track: &Track, use_proxy: bool) -> Result<Vec<LyricLine>, String> {
-    if matches!(
-        track.source,
-        TrackSource::Local | TrackSource::Mg | TrackSource::Custom
-    ) {
+    if track.source == TrackSource::Local {
         return Ok(Vec::new());
     }
+    if matches!(track.source, TrackSource::Mg | TrackSource::Custom) {
+        return fetch_matching_platform_lyrics(track, use_proxy);
+    }
+    fetch_platform_lyrics(track, use_proxy)
+}
+
+fn fetch_platform_lyrics(track: &Track, use_proxy: bool) -> Result<Vec<LyricLine>, String> {
     let source_id = track
         .source_id
         .as_deref()
@@ -462,6 +466,81 @@ pub fn fetch_lyrics(track: &Track, use_proxy: bool) -> Result<Vec<LyricLine>, St
     lines.retain(|line| !line.text.trim().is_empty());
     lines.sort_by_key(|line| line.time_ms);
     Ok(lines)
+}
+
+fn fetch_matching_platform_lyrics(
+    track: &Track,
+    use_proxy: bool,
+) -> Result<Vec<LyricLine>, String> {
+    let title = normalize_lyric_match_text(&track.title);
+    if title.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query = if track.artist.trim().is_empty() {
+        track.title.clone()
+    } else {
+        format!("{} {}", track.title, track.artist)
+    };
+    let channels = OnlineSearchChannel::ALL;
+    let mut candidates = std::thread::scope(|scope| {
+        let query = query.as_str();
+        let requests = channels.map(|channel| {
+            scope.spawn(move || {
+                search_online_with_proxy(query, channel, 10, use_proxy)
+                    .ok()?
+                    .into_iter()
+                    .find(|candidate| matches_lyric_track(track, candidate))
+            })
+        });
+        requests
+            .into_iter()
+            .filter_map(|request| request.join().ok().flatten())
+            .collect::<Vec<_>>()
+    });
+    candidates.dedup_by(|left, right| left.source == right.source && left.id == right.id);
+    let results = std::thread::scope(|scope| {
+        let requests = candidates
+            .iter()
+            .cloned()
+            .map(|candidate| scope.spawn(move || fetch_platform_lyrics(&candidate, use_proxy)));
+        requests
+            .filter_map(|request| request.join().ok()?.ok())
+            .filter(|lines| !lines.is_empty())
+            .collect::<Vec<_>>()
+    });
+    Ok(results
+        .into_iter()
+        .max_by_key(|lines| {
+            lines
+                .iter()
+                .filter(|line| line.translation.is_some())
+                .count()
+        })
+        .unwrap_or_default())
+}
+
+fn matches_lyric_track(original: &Track, candidate: &Track) -> bool {
+    let original_title = normalize_lyric_match_text(&original.title);
+    let candidate_title = normalize_lyric_match_text(&candidate.title);
+    if original_title != candidate_title {
+        return false;
+    }
+
+    let original_artist = normalize_lyric_match_text(&original.artist);
+    let candidate_artist = normalize_lyric_match_text(&candidate.artist);
+    original_artist.is_empty()
+        || candidate_artist.is_empty()
+        || original_artist == candidate_artist
+        || original_artist.contains(&candidate_artist)
+        || candidate_artist.contains(&original_artist)
+}
+
+fn normalize_lyric_match_text(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn load_kuwo(source_id: &str, use_proxy: bool) -> Result<Vec<LyricLine>, String> {
@@ -1082,6 +1161,66 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].translation.as_deref(), Some("First line"));
         assert_eq!(lines[1].translation.as_deref(), Some("Second line"));
+    }
+
+    #[test]
+    fn matches_platform_lyrics_to_imported_track_by_title_and_artist() {
+        let original = Track {
+            id: "custom-1".to_owned(),
+            title: "Lemon".to_owned(),
+            artist: "米津玄師".to_owned(),
+            album: String::new(),
+            duration_ms: 0,
+            uri: String::new(),
+            artwork_uri: None,
+            source: TrackSource::Custom,
+            source_id: None,
+            quality: None,
+        };
+        let candidate = Track {
+            id: "platform-1".to_owned(),
+            title: "Lemon".to_owned(),
+            artist: "米津玄師".to_owned(),
+            album: String::new(),
+            duration_ms: 0,
+            uri: String::new(),
+            artwork_uri: None,
+            source: TrackSource::Tx,
+            source_id: Some("platform-1".to_owned()),
+            quality: None,
+        };
+
+        assert!(matches_lyric_track(&original, &candidate));
+    }
+
+    #[test]
+    fn rejects_platform_lyric_candidates_with_a_different_artist() {
+        let original = Track {
+            id: "mg-1".to_owned(),
+            title: "Lemon".to_owned(),
+            artist: "米津玄師".to_owned(),
+            album: String::new(),
+            duration_ms: 0,
+            uri: String::new(),
+            artwork_uri: None,
+            source: TrackSource::Mg,
+            source_id: None,
+            quality: None,
+        };
+        let candidate = Track {
+            id: "platform-2".to_owned(),
+            title: "Lemon".to_owned(),
+            artist: "別の歌手".to_owned(),
+            album: String::new(),
+            duration_ms: 0,
+            uri: String::new(),
+            artwork_uri: None,
+            source: TrackSource::Wy,
+            source_id: Some("platform-2".to_owned()),
+            quality: None,
+        };
+
+        assert!(!matches_lyric_track(&original, &candidate));
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub(super) struct Player {
     queue: Arc<[Track]>,
     index: usize,
     request_id: u64,
+    lyrics_request_id: u64,
     completed: bool,
     last_volume: f32,
     pub(super) snapshot: PlaybackSnapshot,
@@ -46,6 +47,7 @@ impl Player {
             queue: Arc::from([]),
             index: 0,
             request_id: 0,
+            lyrics_request_id: 0,
             completed: false,
             last_volume: 1.,
             lines: Vec::new(),
@@ -228,6 +230,8 @@ impl Player {
     }
 
     pub(super) fn load_lyrics(&mut self, proxy: bool, cx: &mut Context<Self>) {
+        self.lyrics_request_id = self.lyrics_request_id.wrapping_add(1);
+        let lyrics_request_id = self.lyrics_request_id;
         self.lines.clear();
         self.lyrics_error = None;
         self.lyrics_loading = false;
@@ -238,6 +242,9 @@ impl Player {
                     .background_spawn(async move { lyrics::fetch_lyrics(&track, proxy) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
+                    if this.lyrics_request_id != lyrics_request_id {
+                        return;
+                    }
                     this.lyrics_loading = false;
                     match result {
                         Ok(lines) => this.lines = lines,

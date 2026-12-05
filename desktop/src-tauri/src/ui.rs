@@ -39,6 +39,7 @@ pub(crate) use theme::apply_brand_theme;
 
 const NOW_PLAYING_LYRIC_ROW_HEIGHT: f32 = 78.0;
 const NOW_PLAYING_LYRIC_TOP_PADDING: f32 = 280.0;
+const LYRIC_RELOCK_ALIGNMENT_TOLERANCE: f32 = 0.2;
 const TRACK_INDEX_COLUMN_WIDTH: f32 = 28.0;
 const TRACK_ALBUM_COLUMN_WIDTH: f32 = 160.0;
 const TRACK_DURATION_COLUMN_WIDTH: f32 = 44.0;
@@ -2959,7 +2960,12 @@ fn should_follow_lyrics(
         return false;
     }
 
-    let manual_line_index = (scroll_top.max(0.0) / NOW_PLAYING_LYRIC_ROW_HEIGHT).round() as usize;
+    let manual_line_position = scroll_top.max(0.0) / NOW_PLAYING_LYRIC_ROW_HEIGHT;
+    let nearest_line_position = manual_line_position.round();
+    if (manual_line_position - nearest_line_position).abs() > LYRIC_RELOCK_ALIGNMENT_TOLERANCE {
+        return false;
+    }
+    let manual_line_index = nearest_line_position as usize;
     manual_line_index
         .min(last_line_index)
         .abs_diff(active_line_index)
@@ -2994,6 +3000,31 @@ mod lyrics_follow_tests {
             Some(8),
             20,
         ));
+    }
+
+    #[test]
+    fn does_not_relock_between_rows_after_a_wheel_step() {
+        let playback_offset = 8.0 * NOW_PLAYING_LYRIC_ROW_HEIGHT;
+        let one_wheel_step = 60.0;
+
+        assert!(!should_follow_lyrics(
+            playback_offset + one_wheel_step,
+            Some(8),
+            20,
+        ));
+    }
+
+    #[test]
+    fn relocks_when_the_current_or_neighbor_line_is_aligned() {
+        let active_line_index = Some(8);
+        for aligned_line_index in [7.0, 8.0, 9.0] {
+            assert!(should_follow_lyrics(
+                aligned_line_index * NOW_PLAYING_LYRIC_ROW_HEIGHT
+                    + 0.15 * NOW_PLAYING_LYRIC_ROW_HEIGHT,
+                active_line_index,
+                20,
+            ));
+        }
     }
 
     #[test]

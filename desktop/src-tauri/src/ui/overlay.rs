@@ -12,6 +12,8 @@ use crate::lyrics::{LyricLine, LyricsStyle};
 
 use super::{Desktop, Player};
 
+const DESKTOP_LYRIC_FONT_SCALE: f32 = 0.85;
+
 #[derive(Clone)]
 pub(super) struct Overlay {
     window: WindowHandle<OverlayView>,
@@ -340,7 +342,7 @@ impl OverlayView {
             rows,
             empty_message,
             font_family: self.font_family.clone(),
-            font_size: px(self.style.font_size),
+            font_size: px(self.style.font_size * DESKTOP_LYRIC_FONT_SCALE),
             font_weight: FontWeight(self.style.font_weight),
             text_color: self.style.text_color,
             text_alpha: self.style.text_alpha * self.style.opacity,
@@ -348,7 +350,7 @@ impl OverlayView {
             highlight_alpha: self.style.highlight_alpha * self.style.opacity,
             stroke_color: self.style.stroke_color,
             stroke_alpha: self.style.stroke_alpha * self.style.opacity,
-            stroke_width: px(self.style.stroke_width),
+            stroke_width: px(self.style.stroke_width * DESKTOP_LYRIC_FONT_SCALE),
             background_color: (self.style.background_opacity * self.style.opacity > 0.0).then(
                 || {
                     color(
@@ -496,14 +498,20 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
         }
         return;
     }
-    let font_size = drawing.font_size;
+    let font_size = fit_overlay_font_size(
+        drawing.font_size,
+        drawing.stroke_width,
+        bounds.size.height,
+        drawing.show_translation && drawing.has_translation,
+    );
     let translation_size = font_size * 0.52;
-    let row_height = font_size * 1.32
+    let content_row_height = font_size * 1.32
         + if drawing.show_translation && drawing.has_translation {
             translation_size * 1.32 + px(2.0)
         } else {
             Pixels::ZERO
         };
+    let row_height = content_row_height + drawing.stroke_width * 2.0;
     let natural_spacing = font_size * 1.86
         + if drawing.show_translation && drawing.has_translation {
             font_size * 0.8
@@ -514,7 +522,8 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
         natural_spacing
     } else {
         let outer_height = row_height;
-        let available = ((bounds.size.height - outer_height).max(px(1.0)) / 4.0).max(px(1.0));
+        // During the line transition, the retained edge row can sit 2.5 lines from center.
+        let available = ((bounds.size.height - outer_height).max(px(1.0)) / 5.0).max(px(1.0));
         natural_spacing.min(available)
     };
     for row in &drawing.rows {
@@ -528,7 +537,7 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
             row.position_offset
         };
         let center_y = bounds.origin.y + bounds.size.height / 2.0 + spacing * relative;
-        let row_height = row_height.max(font_size * 1.32);
+        let row_height = row_height.max(font_size * 1.32 + drawing.stroke_width * 2.0);
         let top = center_y - row_height / 2.0;
         let text_alpha = drawing.text_alpha * row.emphasis;
         let current_color = if row.current && !drawing.karaoke {
@@ -542,7 +551,13 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
             text_alpha
         };
         let karaoke = drawing.karaoke && row.current && !row.text.is_empty();
-        let text_top = top + (row_height - font_size * 1.32) / 2.0;
+        let stroke_inset = drawing.stroke_width;
+        let row_has_translation = drawing.show_translation && row.translation.is_some();
+        let text_top = if row_has_translation {
+            top + stroke_inset
+        } else {
+            top + stroke_inset + (row_height - stroke_inset * 2.0 - font_size * 1.32) / 2.0
+        };
         paint_text(
             row.text.clone(),
             bounds,
@@ -575,6 +590,23 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
     }
 }
 
+fn fit_overlay_font_size(
+    font_size: Pixels,
+    stroke_width: Pixels,
+    available_height: Pixels,
+    has_translation: bool,
+) -> Pixels {
+    let line_height_factor = 1.32 + if has_translation { 0.52 * 1.32 } else { 0.0 };
+    let translation_gap = if has_translation {
+        px(2.0)
+    } else {
+        Pixels::ZERO
+    };
+    let vertical_inset = stroke_width * 2.0 + px(4.0);
+    let text_height = (available_height - vertical_inset - translation_gap).max(px(8.0));
+    font_size.min(text_height / line_height_factor)
+}
+
 fn paint_text(
     text: SharedString,
     bounds: Bounds<Pixels>,
@@ -605,10 +637,28 @@ fn paint_text(
     };
     let text_color = color(foreground, alpha);
     let highlight_color = color(drawing.highlight_color, drawing.highlight_alpha);
+    let horizontal_inset = drawing.stroke_width + px(2.0);
+    let text_bounds = Bounds {
+        origin: point(bounds.origin.x + horizontal_inset, bounds.origin.y),
+        size: size(
+            (bounds.size.width - horizontal_inset * 2.0).max(px(8.0)),
+            bounds.size.height,
+        ),
+    };
+    let text_origin = point(origin.x + horizontal_inset, origin.y);
+    let available_width = text_bounds.size.width;
     let foreground_runs = [make_run(text_color)];
-    let shaped = window
-        .text_system()
-        .shape_line(text, font_size, &foreground_runs, None);
+    let mut effective_font_size = font_size;
+    let mut shaped =
+        window
+            .text_system()
+            .shape_line(text.clone(), effective_font_size, &foreground_runs, None);
+    if shaped.width() > available_width {
+        effective_font_size = effective_font_size * (available_width / shaped.width()) * 0.96;
+        shaped = window
+            .text_system()
+            .shape_line(text, effective_font_size, &foreground_runs, None);
+    }
     let align = match drawing.alignment {
         crate::lyrics::LyricsAlignment::Left => TextAlign::Left,
         crate::lyrics::LyricsAlignment::Center => TextAlign::Center,
@@ -620,10 +670,12 @@ fn paint_text(
             drawing.stroke_alpha * drawing.text_alpha,
         );
         let stroke_runs = [make_run(stroke_color)];
-        let stroke =
-            window
-                .text_system()
-                .shape_line(shaped.text.clone(), font_size, &stroke_runs, None);
+        let stroke = window.text_system().shape_line(
+            shaped.text.clone(),
+            effective_font_size,
+            &stroke_runs,
+            None,
+        );
         let width = drawing.stroke_width;
         for (dx, dy) in [
             (-1.0, -1.0),
@@ -636,42 +688,44 @@ fn paint_text(
             (1.0, 1.0),
         ] {
             let _ = stroke.paint(
-                point(origin.x + width * dx, origin.y + width * dy),
-                font_size * 1.32,
+                point(text_origin.x + width * dx, text_origin.y + width * dy),
+                effective_font_size * 1.32,
                 align,
-                Some(bounds.size.width),
+                Some(text_bounds.size.width),
                 window,
                 cx,
             );
         }
     }
     let _ = shaped.paint(
-        origin,
-        font_size * 1.32,
+        text_origin,
+        effective_font_size * 1.32,
         align,
-        Some(bounds.size.width),
+        Some(text_bounds.size.width),
         window,
         cx,
     );
 
     let reveal_bounds =
-        super::karaoke_reveal_bounds(bounds, shaped.width(), align, karaoke_progress);
+        super::karaoke_reveal_bounds(text_bounds, shaped.width(), align, karaoke_progress);
     if reveal_bounds.size.width > px(0.0) {
         let highlight_runs = [make_run(highlight_color)];
-        let highlighted =
-            window
-                .text_system()
-                .shape_line(shaped.text.clone(), font_size, &highlight_runs, None);
+        let highlighted = window.text_system().shape_line(
+            shaped.text.clone(),
+            effective_font_size,
+            &highlight_runs,
+            None,
+        );
         let _ = window.with_content_mask(
             Some(ContentMask {
                 bounds: reveal_bounds,
             }),
             |window| {
                 highlighted.paint(
-                    origin,
-                    font_size * 1.32,
+                    text_origin,
+                    effective_font_size * 1.32,
                     align,
-                    Some(bounds.size.width),
+                    Some(text_bounds.size.width),
                     window,
                     cx,
                 )
@@ -811,4 +865,25 @@ fn set_native_style(hwnd: isize, style: &LyricsStyle, paused: bool) -> Result<()
 #[cfg(not(windows))]
 fn set_native_style(_hwnd: isize, _style: &LyricsStyle, _paused: bool) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_overlay_font_size;
+    use gpui::px;
+
+    #[test]
+    fn overlay_font_size_shrinks_for_translated_rows_in_short_windows() {
+        let font_size = fit_overlay_font_size(px(28.0), px(1.0), px(48.0), true);
+
+        assert!(font_size < px(28.0));
+        assert!(font_size > px(18.0));
+    }
+
+    #[test]
+    fn overlay_font_size_keeps_preference_in_large_windows() {
+        let font_size = fit_overlay_font_size(px(23.8), px(1.0), px(420.0), true);
+
+        assert_eq!(font_size, px(23.8));
+    }
 }
