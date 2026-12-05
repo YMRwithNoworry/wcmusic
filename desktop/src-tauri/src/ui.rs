@@ -96,6 +96,11 @@ pub(super) struct Desktop {
     main_window: AnyWindowHandle,
     player: Entity<Player>,
     now_playing_lyrics_scroll: ScrollHandle,
+    now_playing_lyrics_following: bool,
+    lyrics_scroll_interaction_active: bool,
+    lyrics_follow_check_revision: u64,
+    lyrics_follow_check_task: Option<Task<()>>,
+    now_playing_track_key: Option<String>,
     playback_sampled_at: Instant,
     preferences: Preferences,
     page: Page,
@@ -145,8 +150,20 @@ impl Desktop {
         let player = cx.new(|cx| Player::new(state.clone(), cx));
         let now_playing_lyrics_scroll = ScrollHandle::new();
         let playback_sampled_at = Instant::now();
-        let player_subscription = cx.observe_in(&player, window, |this, _, _, cx| {
+        let player_subscription = cx.observe_in(&player, window, |this, player, _, cx| {
             this.playback_sampled_at = Instant::now();
+            let track_key = player
+                .read(cx)
+                .track()
+                .map(|track| format!("{:?}-{}", track.source, track.id));
+            if track_key != this.now_playing_track_key {
+                this.now_playing_track_key = track_key;
+                this.now_playing_lyrics_following = true;
+                this.lyrics_scroll_interaction_active = false;
+                this.lyrics_follow_check_revision =
+                    this.lyrics_follow_check_revision.wrapping_add(1);
+                this.lyrics_follow_check_task.take();
+            }
             cx.notify();
         });
         let input_subscription =
@@ -164,7 +181,11 @@ impl Desktop {
                 this.seek_dragging = false;
                 let seek_cancelled = this.seek_preview.take().is_some();
                 let setting_cancelled = this.preferences.cancel_slider_drag();
-                if seek_cancelled || setting_cancelled {
+                let lyrics_scroll_cancelled = this.lyrics_scroll_interaction_active;
+                if lyrics_scroll_cancelled {
+                    this.finish_lyrics_scroll_interaction(cx);
+                }
+                if seek_cancelled || setting_cancelled || lyrics_scroll_cancelled {
                     cx.notify();
                 }
             }
@@ -195,6 +216,11 @@ impl Desktop {
             main_window,
             player,
             now_playing_lyrics_scroll,
+            now_playing_lyrics_following: true,
+            lyrics_scroll_interaction_active: false,
+            lyrics_follow_check_revision: 0,
+            lyrics_follow_check_task: None,
+            now_playing_track_key: None,
             playback_sampled_at,
             preferences,
             page: Page::Home,
@@ -247,6 +273,82 @@ impl Desktop {
             .update_settings(|settings| *settings = self.settings.clone());
         self.platform.apply_hotkeys();
         cx.notify();
+    }
+
+    fn begin_lyrics_scroll_interaction(&mut self, cx: &mut Context<Self>) {
+        self.lyrics_scroll_interaction_active = true;
+        self.lyrics_follow_check_revision = self.lyrics_follow_check_revision.wrapping_add(1);
+        self.lyrics_follow_check_task.take();
+        if self.now_playing_lyrics_following {
+            self.now_playing_lyrics_following = false;
+            cx.notify();
+        }
+    }
+
+    fn handle_lyrics_scroll(&mut self, cx: &mut Context<Self>) {
+        if self.now_playing_lyrics_following {
+            self.now_playing_lyrics_following = false;
+            cx.notify();
+        }
+        self.schedule_lyrics_follow_check(cx);
+    }
+
+    fn finish_lyrics_scroll_interaction(&mut self, cx: &mut Context<Self>) {
+        self.lyrics_scroll_interaction_active = false;
+        self.schedule_lyrics_follow_check(cx);
+    }
+
+    fn set_lyrics_following(&mut self, following: bool, cx: &mut Context<Self>) {
+        self.lyrics_scroll_interaction_active = false;
+        self.lyrics_follow_check_revision = self.lyrics_follow_check_revision.wrapping_add(1);
+        self.lyrics_follow_check_task.take();
+        if self.now_playing_lyrics_following != following {
+            self.now_playing_lyrics_following = following;
+            cx.notify();
+        }
+    }
+
+    fn schedule_lyrics_follow_check(&mut self, cx: &mut Context<Self>) {
+        // Wait until a scroll gesture settles so passing the playing line does not snap back.
+        self.lyrics_follow_check_revision = self.lyrics_follow_check_revision.wrapping_add(1);
+        let revision = self.lyrics_follow_check_revision;
+        self.lyrics_follow_check_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.lyrics_follow_check_revision != revision
+                    || this.lyrics_scroll_interaction_active
+                {
+                    return;
+                }
+
+                let should_follow = {
+                    let player = this.player.read(cx);
+                    let elapsed_ms = if player.snapshot.playing {
+                        Instant::now()
+                            .saturating_duration_since(this.playback_sampled_at)
+                            .as_millis()
+                            .min(400) as u64
+                    } else {
+                        0
+                    };
+                    let position_ms = player.snapshot.position_ms.saturating_add(elapsed_ms);
+                    let active_line_index = current_lyric_index(
+                        &player.lines,
+                        position_ms,
+                        this.settings.lyrics.offset_ms,
+                    );
+                    let scroll_top = (-this.now_playing_lyrics_scroll.offset().y.as_f32()).max(0.0);
+                    should_follow_lyrics(scroll_top, active_line_index, player.lines.len())
+                };
+
+                if this.now_playing_lyrics_following != should_follow {
+                    this.now_playing_lyrics_following = should_follow;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn sync_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1660,9 +1762,13 @@ impl Desktop {
                     .clamp(0.0, 1.0) as f32
             }
         });
-        let target_scroll_offset =
-            active_line_index.unwrap_or(0) as f32 * NOW_PLAYING_LYRIC_ROW_HEIGHT;
         let initial_scroll_offset = (-self.now_playing_lyrics_scroll.offset().y.as_f32()).max(0.0);
+        let follow_scroll = self.now_playing_lyrics_following;
+        let target_scroll_offset = if follow_scroll {
+            active_line_index.unwrap_or(0) as f32 * NOW_PLAYING_LYRIC_ROW_HEIGHT
+        } else {
+            initial_scroll_offset
+        };
         let lyrics_content = if player.lines.is_empty() {
             v_flex()
                 .flex_1()
@@ -1680,6 +1786,7 @@ impl Desktop {
             );
             v_flex()
                 .w_full()
+                .on_scroll(cx.listener(|this, _, _, cx| this.handle_lyrics_scroll(cx)))
                 .pt(px(NOW_PLAYING_LYRIC_TOP_PADDING))
                 .pb(px(NOW_PLAYING_LYRIC_TOP_PADDING))
                 .children(player.lines.iter().enumerate().map(|(index, line)| {
@@ -1727,6 +1834,7 @@ impl Desktop {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let position =
                                         time.saturating_add_signed(-this.settings.lyrics.offset_ms);
+                                    this.set_lyrics_following(true, cx);
                                     this.player
                                         .update(cx, |player, cx| player.seek(position, cx));
                                 }));
@@ -1764,7 +1872,7 @@ impl Desktop {
                         .to(target_scroll_offset)
                         .from(initial_scroll_offset),
                     move |view, offset| {
-                        if (offset - target_scroll_offset).abs() > 0.01 {
+                        if follow_scroll && (offset - target_scroll_offset).abs() > 0.01 {
                             scroll.set_offset(point(px(0.), px(-offset)));
                         }
                         view
@@ -1892,11 +2000,33 @@ impl Desktop {
                             .min_h_0()
                             .gap_2()
                             .child(
-                                div()
-                                    .px_1()
-                                    .text_sm()
-                                    .text_color(cx.theme().colors.fg_muted)
-                                    .child("歌词"),
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .px_1()
+                                            .text_sm()
+                                            .text_color(cx.theme().colors.fg_muted)
+                                            .child("歌词"),
+                                    )
+                                    .when(active_line_index.is_some(), |view| {
+                                        view.child(
+                                            Button::new("lyrics-follow-mode")
+                                                .ghost()
+                                                .label(if follow_scroll {
+                                                    "解除锁定"
+                                                } else {
+                                                    "回到当前歌词"
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.set_lyrics_following(
+                                                        !this.now_playing_lyrics_following,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    }),
                             )
                             .when(player.lyrics_loading, |view| {
                                 view.child(
@@ -1931,13 +2061,38 @@ impl Desktop {
                                 )
                             })
                             .child(
-                                ScrollArea::new("now-playing-lyrics-scroll")
-                                    .vertical()
-                                    .track_scroll(&self.now_playing_lyrics_scroll)
+                                div()
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .child(lyrics_content),
+                                    .capture_any_mouse_down(cx.listener(
+                                        |this, event: &MouseDownEvent, _, cx| {
+                                            if event.button == MouseButton::Left {
+                                                this.begin_lyrics_scroll_interaction(cx);
+                                            }
+                                        },
+                                    ))
+                                    .on_mouse_up(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.finish_lyrics_scroll_interaction(cx);
+                                        }),
+                                    )
+                                    .on_mouse_up_out(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.finish_lyrics_scroll_interaction(cx);
+                                        }),
+                                    )
+                                    .child(
+                                        ScrollArea::new("now-playing-lyrics-scroll")
+                                            .vertical()
+                                            .track_scroll(&self.now_playing_lyrics_scroll)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .child(lyrics_content),
+                                    ),
                             ),
                     ),
             )
@@ -2787,4 +2942,63 @@ fn current_lyric_index(lines: &[LyricLine], position_ms: u64, offset_ms: i64) ->
     let time = position_ms.saturating_add_signed(offset_ms);
     let count = lines.partition_point(|line| line.time_ms <= time);
     count.checked_sub(1)
+}
+
+fn should_follow_lyrics(
+    scroll_top: f32,
+    active_line_index: Option<usize>,
+    line_count: usize,
+) -> bool {
+    let Some(active_line_index) = active_line_index else {
+        return false;
+    };
+    let Some(last_line_index) = line_count.checked_sub(1) else {
+        return false;
+    };
+    if active_line_index > last_line_index {
+        return false;
+    }
+
+    let manual_line_index = (scroll_top.max(0.0) / NOW_PLAYING_LYRIC_ROW_HEIGHT).round() as usize;
+    manual_line_index
+        .min(last_line_index)
+        .abs_diff(active_line_index)
+        <= 1
+}
+
+#[cfg(test)]
+mod lyrics_follow_tests {
+    use super::{NOW_PLAYING_LYRIC_ROW_HEIGHT, should_follow_lyrics};
+
+    #[test]
+    fn locks_at_the_playing_line_and_its_neighbors() {
+        let active_line_index = Some(8);
+        for manual_line_index in [7, 8, 9] {
+            assert!(should_follow_lyrics(
+                manual_line_index as f32 * NOW_PLAYING_LYRIC_ROW_HEIGHT,
+                active_line_index,
+                20,
+            ));
+        }
+    }
+
+    #[test]
+    fn stays_unlocked_when_the_manual_line_is_far_from_playback() {
+        assert!(!should_follow_lyrics(
+            6.0 * NOW_PLAYING_LYRIC_ROW_HEIGHT,
+            Some(8),
+            20,
+        ));
+        assert!(!should_follow_lyrics(
+            10.0 * NOW_PLAYING_LYRIC_ROW_HEIGHT,
+            Some(8),
+            20,
+        ));
+    }
+
+    #[test]
+    fn does_not_lock_without_an_active_lyric() {
+        assert!(!should_follow_lyrics(0.0, None, 20));
+        assert!(!should_follow_lyrics(0.0, Some(0), 0));
+    }
 }
