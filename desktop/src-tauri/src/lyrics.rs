@@ -136,19 +136,14 @@ fn hex_label(rgb: u32) -> String {
     format!("#{:06X}", rgb & 0x00FF_FFFF)
 }
 
-/// 把绘制用的字号量化到 0.5px 档位。
-///
-/// 逐帧重绘时字号随强调度连续变化（`size * (0.86 + 0.14 * emphasis) * scale`），
-/// 未量化时几乎每帧都是新字号，文字排版缓存每帧都会 miss，于是每一帧
-/// 都要对屏幕上每一行重新做一次 shaping。量化到 0.5px 后相邻帧落在同一档位，
-/// 排版缓存能命中；0.5px 的档位在视觉上看不出差别。
+/// 将保护范围计算用的翻译字号量化到 0.5px 档位，避免窗口边界出现小数抖动。
 fn quantize_font_size(size: f32) -> f32 {
     (size * 2.0).round() / 2.0
 }
 
 /// 缓入缓出的五次曲线（smootherstep），与专享模式歌词用同一条曲线：
 /// 起步和收尾都很轻，避免原来三次曲线那种"一激灵"的硬起手。
-fn ease_in_out(value: f32) -> f32 {
+pub(crate) fn ease_in_out(value: f32) -> f32 {
     let p = value.clamp(0.0, 1.0);
     p * p * p * (p * (p * 6.0 - 15.0) + 10.0)
 }
@@ -157,6 +152,8 @@ fn ease_in_out(value: f32) -> f32 {
 const LYRIC_FADE_LINES: f32 = 3.0;
 /// 桌面歌词显示当前行上下各两行，共五行。
 const DESKTOP_LYRIC_SIDE_LINES: usize = 2;
+/// 逐行过渡时同时保留旧行与新行，最多会多出一行淡入行。
+pub(crate) const DESKTOP_LYRIC_RENDER_ROWS: usize = DESKTOP_LYRIC_SIDE_LINES * 2 + 2;
 
 /// 行与动画位置的距离 -> 强调度（0 表示完全退到背景）。
 ///
@@ -176,22 +173,23 @@ fn desktop_lyric_spacing(font_size: f32, height: f32, has_translation: bool) -> 
             0.0
         };
     let sides = DESKTOP_LYRIC_SIDE_LINES as f32;
-    let outer_emphasis = lyric_fade(sides);
-    let outer_height = font_size * (0.86 + 0.14 * outer_emphasis) * 1.32;
+    let outer_height = font_size * 1.32;
     let available_spacing = ((height - outer_height).max(1.0) / (2.0 * sides)).max(1.0);
     natural.min(available_spacing)
 }
 
-/// 选取一个最多五行、尽量围绕当前动画位置的连续歌词范围。
-fn visible_lyric_range(position: f32, line_count: usize) -> Option<(usize, usize)> {
+/// 选取一个连续歌词范围。位置处于两句之间时，旧行和新行会同时保留，
+/// 并在淡出区域内平滑进出绘制范围。
+pub(crate) fn visible_lyric_range(position: f32, line_count: usize) -> Option<(usize, usize)> {
     if line_count == 0 {
         return None;
     }
-    let visible_count = line_count.min(DESKTOP_LYRIC_SIDE_LINES * 2 + 1);
-    let center = (position.round() as isize).clamp(0, line_count as isize - 1);
-    let max_first = line_count - visible_count;
-    let first = (center - DESKTOP_LYRIC_SIDE_LINES as isize).clamp(0, max_first as isize) as usize;
-    Some((first, first + visible_count - 1))
+    let max_index = line_count as isize - 1;
+    let position = position.clamp(0.0, max_index as f32);
+    let side_lines = DESKTOP_LYRIC_SIDE_LINES as isize;
+    let first = (position.floor() as isize - side_lines).clamp(0, max_index);
+    let last = (position.ceil() as isize + side_lines).clamp(0, max_index);
+    Some((first as usize, last as usize))
 }
 
 /// 专享模式歌词：行号与动画位置之间的距离 -> 强调度（与桌面歌词同一套曲线）。
@@ -1094,9 +1092,9 @@ pub enum LyricsAnimation {
     /// 直接切换。
     Off,
     /// 上下滚动，LX Music 的默认动画。
+    /// 旧设置中的 scale 会迁移到上下滚动。
+    #[serde(alias = "scale")]
     Slide,
-    /// 缩放淡入。
-    Scale,
 }
 
 impl LyricsAnimation {
@@ -1104,15 +1102,13 @@ impl LyricsAnimation {
         match self {
             Self::Off => "无动画",
             Self::Slide => "上下滚动",
-            Self::Scale => "缩放",
         }
     }
 
     pub fn next(self) -> Self {
         match self {
             Self::Off => Self::Slide,
-            Self::Slide => Self::Scale,
-            Self::Scale => Self::Off,
+            Self::Slide => Self::Off,
         }
     }
 }
@@ -1606,6 +1602,16 @@ mod tests {
         assert_eq!(style.alignment.next(), LyricsAlignment::Left);
         style.animation = LyricsAnimation::Off;
         assert_eq!(style.animation.next(), LyricsAnimation::Slide);
+        assert_eq!(LyricsAnimation::Slide.next(), LyricsAnimation::Off);
+    }
+
+    #[test]
+    fn legacy_scale_animation_settings_migrate_to_slide() {
+        let animation: LyricsAnimation =
+            serde_json::from_str(r#""scale""#).expect("旧动画设置应当继续可读取");
+
+        assert_eq!(animation, LyricsAnimation::Slide);
+        assert_eq!(serde_json::to_string(&animation).unwrap(), r#""slide""#);
     }
 
     #[test]
@@ -1620,10 +1626,11 @@ mod tests {
     }
 
     #[test]
-    fn desktop_lyric_range_shows_five_lines_around_the_current_line() {
+    fn desktop_lyric_range_keeps_buffer_rows_during_transition() {
         assert_eq!(visible_lyric_range(4.0, 12), Some((2, 6)));
-        assert_eq!(visible_lyric_range(4.4, 12), Some((2, 6)));
-        assert_eq!(visible_lyric_range(4.6, 12), Some((3, 7)));
+        assert_eq!(visible_lyric_range(4.4, 12), Some((2, 7)));
+        assert_eq!(visible_lyric_range(4.6, 12), Some((2, 7)));
+        assert_eq!(visible_lyric_range(5.0, 12), Some((3, 7)));
     }
 
     #[test]
@@ -1631,7 +1638,7 @@ mod tests {
         assert_eq!(visible_lyric_range(0.0, 0), None);
         assert_eq!(visible_lyric_range(0.0, 1), Some((0, 0)));
         assert_eq!(visible_lyric_range(1.0, 4), Some((0, 3)));
-        assert_eq!(visible_lyric_range(9.0, 8), Some((3, 7)));
+        assert_eq!(visible_lyric_range(9.0, 8), Some((5, 7)));
     }
 
     #[test]
@@ -1639,8 +1646,7 @@ mod tests {
         let font_size = 28.0;
         let height = 260.0;
         let spacing = desktop_lyric_spacing(font_size, height, true);
-        let outer_emphasis = lyric_fade(DESKTOP_LYRIC_SIDE_LINES as f32);
-        let outer_height = font_size * (0.86 + 0.14 * outer_emphasis) * 1.32;
+        let outer_height = font_size * 1.32;
         assert!(spacing < font_size * 1.86 + font_size * 0.8);
         assert!(spacing * 4.0 + outer_height <= height + 1e-3);
 

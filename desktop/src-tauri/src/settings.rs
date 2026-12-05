@@ -396,7 +396,7 @@ mod tests {
         settings.lyrics.font_size = 30.0;
         settings.lyrics.karaoke = false;
         settings.lyrics.single_line = true;
-        settings.lyrics.animation = crate::lyrics::LyricsAnimation::Scale;
+        settings.lyrics.animation = crate::lyrics::LyricsAnimation::Slide;
 
         settings.save_to(&path).unwrap();
         let loaded = AppSettings::load_from(Some(&path)).unwrap();

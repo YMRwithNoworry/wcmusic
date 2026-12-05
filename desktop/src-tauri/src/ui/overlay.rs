@@ -300,23 +300,26 @@ impl OverlayView {
         let current_time = self.lines.get(current_ix).map_or(0, |line| line.time_ms);
         let line_progress =
             crate::lyrics::lyric_line_progress(lyric_position_ms, current_time, next_time);
-        let displayed_ix = if matches!(self.style.animation, crate::lyrics::LyricsAnimation::Off) {
-            current_ix as f32
-        } else {
-            current_ix as f32 + line_progress
-        };
-        let visible_count = line_count.min(5);
-        let center_ix =
-            (displayed_ix.round() as isize).clamp(0, line_count.saturating_sub(1) as isize);
-        let first_ix =
-            (center_ix - 2).clamp(0, line_count.saturating_sub(visible_count) as isize) as usize;
+        let displayed_progress =
+            if matches!(self.style.animation, crate::lyrics::LyricsAnimation::Off) {
+                0.0
+            } else {
+                crate::lyrics::ease_in_out(line_progress)
+            };
+        let displayed_ix = current_ix as f32 + displayed_progress;
+        let visible_range = crate::lyrics::visible_lyric_range(displayed_ix, line_count);
         let rows = std::array::from_fn(|slot| {
+            let (first_ix, last_ix) = visible_range?;
             let ix = first_ix + slot;
+            if ix > last_ix {
+                return None;
+            }
             let line = self.lines.get(ix)?;
             let emphasis = crate::lyrics::line_emphasis(ix, displayed_ix);
             Some(DrawLine {
                 text: line.text.clone(),
                 translation: line.translation.clone(),
+                position_offset: ix as f32 - displayed_ix,
                 emphasis,
                 current: ix == current_ix,
                 karaoke_progress: if ix == current_ix { line_progress } else { 0.0 },
@@ -441,13 +444,14 @@ impl From<&LyricLine> for PreparedLine {
 struct DrawLine {
     text: SharedString,
     translation: Option<SharedString>,
+    position_offset: f32,
     emphasis: f32,
     current: bool,
     karaoke_progress: f32,
 }
 
 struct Drawing {
-    rows: [Option<DrawLine>; 5],
+    rows: [Option<DrawLine>; crate::lyrics::DESKTOP_LYRIC_RENDER_ROWS],
     empty_message: Option<SharedString>,
     font_family: SharedString,
     font_size: Pixels,
@@ -472,7 +476,7 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
     if drawing.hidden {
         return;
     }
-    let Some(first_row) = drawing.rows.iter().position(Option::is_some) else {
+    if !drawing.rows.iter().any(Option::is_some) {
         if let Some(message) = drawing.empty_message.clone() {
             paint_text(
                 message,
@@ -491,8 +495,7 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
             );
         }
         return;
-    };
-    let visible_rows = drawing.rows.iter().flatten().count();
+    }
     let font_size = drawing.font_size;
     let translation_size = font_size * 0.52;
     let row_height = font_size * 1.32
@@ -510,26 +513,24 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
     let spacing = if drawing.single_line {
         natural_spacing
     } else {
-        let outer_height = font_size * 1.32 * 0.86;
+        let outer_height = row_height;
         let available = ((bounds.size.height - outer_height).max(px(1.0)) / 4.0).max(px(1.0));
         natural_spacing.min(available)
     };
-    for (slot, row) in drawing.rows.iter().enumerate() {
+    for row in &drawing.rows {
         let Some(row) = row else { continue };
         if drawing.single_line && !row.current {
             continue;
         }
-        let slot = slot - first_row;
         let relative = if drawing.single_line {
             0.0
         } else {
-            slot as f32 - (visible_rows.saturating_sub(1) as f32 / 2.0)
+            row.position_offset
         };
         let center_y = bounds.origin.y + bounds.size.height / 2.0 + spacing * relative;
         let row_height = row_height.max(font_size * 1.32);
         let top = center_y - row_height / 2.0;
-        let emphasis_scale = 0.86 + 0.14 * row.emphasis;
-        let text_alpha = drawing.text_alpha * (0.2 + 0.8 * row.emphasis);
+        let text_alpha = drawing.text_alpha * row.emphasis;
         let current_color = if row.current && !drawing.karaoke {
             drawing.highlight_color
         } else {
@@ -541,12 +542,12 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
             text_alpha
         };
         let karaoke = drawing.karaoke && row.current && !row.text.is_empty();
-        let text_top = top + (row_height - font_size * emphasis_scale * 1.32) / 2.0;
+        let text_top = top + (row_height - font_size * 1.32) / 2.0;
         paint_text(
             row.text.clone(),
             bounds,
             point(bounds.origin.x, text_top),
-            font_size * emphasis_scale,
+            font_size,
             &drawing,
             current_color,
             current_alpha,
@@ -560,11 +561,8 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
                 paint_text(
                     translation.clone(),
                     bounds,
-                    point(
-                        bounds.origin.x,
-                        text_top + font_size * emphasis_scale * 1.32 + px(2.0),
-                    ),
-                    translation_size * emphasis_scale,
+                    point(bounds.origin.x, text_top + font_size * 1.32 + px(2.0)),
+                    translation_size,
                     &drawing,
                     drawing.text_color,
                     translation_alpha,
