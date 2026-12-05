@@ -8,7 +8,6 @@ use wcmusic_core::Track;
 use crate::lyrics::{self, LyricLine};
 use crate::playback::{self, PlaybackSnapshot};
 use crate::settings::PlaybackMode;
-use crate::source::QUALITIES;
 use crate::state::AppState;
 
 pub(super) struct Player {
@@ -68,15 +67,21 @@ impl Player {
             return;
         };
         let settings = self.state.settings();
-        let quality = QUALITIES
-            .get(settings.quality_index)
-            .copied()
-            .unwrap_or("320k");
-        let script = self
-            .state
-            .with_sources(|sources| sources.active_script().to_owned());
+        let scripts = self.state.with_sources(|sources| {
+            if settings.aggregate_sources {
+                sources.scripts()
+            } else {
+                vec![sources.active_script().to_owned()]
+            }
+        });
         let request = self.state.with_playback(|player| {
-            player.play(track.clone(), quality, settings.use_network_proxy, script)
+            player.play(
+                track.clone(),
+                settings.quality_index,
+                settings.use_network_proxy,
+                scripts.into(),
+                settings.aggregate_sources,
+            )
         });
         match request {
             Ok(request_id) => {

@@ -826,6 +826,17 @@ impl Desktop {
         cx.notify();
     }
 
+    fn toggle_aggregate_sources(&mut self, cx: &mut Context<Self>) {
+        self.settings.aggregate_sources = !self.settings.aggregate_sources;
+        self.save(cx);
+        self.status = Some(if self.settings.aggregate_sources {
+            "已开启聚合模式，将并发尝试所有音源".into()
+        } else {
+            "已关闭聚合模式，使用当前音源".into()
+        });
+        cx.notify();
+    }
+
     fn remove_source(&mut self, id: SourceId, cx: &mut Context<Self>) {
         match self.state.with_sources(|sources| sources.remove(id)) {
             Ok(()) => self.refresh_sources(cx),
@@ -1508,13 +1519,45 @@ impl Desktop {
         v_flex()
             .gap_3()
             .child(
-                Button::new("import-source")
-                    .label(if self.busy {
-                        "正在导入…"
-                    } else {
-                        "导入 JavaScript 音源…"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.import_source(cx))),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("import-source")
+                            .label(if self.busy {
+                                "正在导入…"
+                            } else {
+                                "导入 JavaScript 音源…"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.import_source(cx))),
+                    )
+                    .child(
+                        Button::new("aggregate-sources")
+                            .icon(IconName::Layers)
+                            .label(if self.settings.aggregate_sources {
+                                "聚合模式：已开启"
+                            } else {
+                                "聚合模式：已关闭"
+                            })
+                            .custom(
+                                ButtonStyle::new(cx)
+                                    .color(if self.settings.aggregate_sources {
+                                        cx.theme().colors.selection
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .foreground(if self.settings.aggregate_sources {
+                                        theme::selected_text(cx.theme().is_dark())
+                                    } else {
+                                        cx.theme().colors.fg
+                                    })
+                                    .hover(cx.theme().colors.selection)
+                                    .active(cx.theme().colors.selection),
+                            )
+                            .tooltip("同时尝试所有音源，优先使用最高音质")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.toggle_aggregate_sources(cx)),
+                            ),
+                    ),
             )
             .children(self.sources.iter().map(|source| {
                 let selected = source.active;

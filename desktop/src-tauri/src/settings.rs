@@ -203,6 +203,8 @@ impl SavedTrack {
 #[serde(default)]
 pub struct AppSettings {
     pub quality_index: usize,
+    /// 播放时并发尝试所有音源，选择最高音质的首个可用结果。
+    pub aggregate_sources: bool,
     pub dark_theme: bool,
     pub spatial_audio_enabled: bool,
     pub spatial_audio_strength: u32,
@@ -229,6 +231,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             quality_index: 2,
+            aggregate_sources: false,
             dark_theme: false,
             spatial_audio_enabled: false,
             spatial_audio_strength: 100,
@@ -383,6 +386,7 @@ mod tests {
         let path = temp_path("round-trip");
         let mut settings = AppSettings {
             quality_index: 1,
+            aggregate_sources: true,
             dark_theme: true,
             lyrics_enabled: true,
             use_network_proxy: true,
@@ -422,6 +426,7 @@ mod tests {
     fn old_settings_default_to_unprocessed_audio() {
         let settings: AppSettings = serde_json::from_str(r#"{"dark_theme":true}"#).unwrap();
         assert!(settings.dark_theme);
+        assert!(!settings.aggregate_sources);
         assert!(!settings.spatial_audio_enabled);
         assert_eq!(settings.spatial_audio_strength, 100);
     }

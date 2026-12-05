@@ -56,10 +56,11 @@ enum Command {
     Play {
         request_id: u64,
         track: Track,
-        quality: String,
+        quality_index: usize,
         use_proxy: bool,
-        /// 解析整曲地址用的音源脚本（当前生效的那一份）。
-        script: String,
+        /// 解析整曲地址用的音源脚本快照。
+        scripts: Arc<[String]>,
+        aggregate_sources: bool,
     },
     Pause,
     Resume,
@@ -111,14 +112,13 @@ impl Playback {
     }
 
     /// 播放一首在线歌曲：地址解析与下载都在音频线程里做，这里立刻返回。
-    ///
-    /// `script` 是当前生效的音源脚本（内置或导入的）。
     pub fn play(
         &mut self,
         track: Track,
-        quality: &str,
+        quality_index: usize,
         use_proxy: bool,
-        script: String,
+        scripts: Arc<[String]>,
+        aggregate_sources: bool,
     ) -> Result<u64, String> {
         if track.source == TrackSource::Local {
             return Err("本地歌曲文件不可用".to_owned());
@@ -130,12 +130,27 @@ impl Playback {
             return Err("搜索结果缺少平台歌曲 ID".to_owned());
         }
         let request_id = self.request_id.wrapping_add(1);
+        {
+            let mut state = self
+                .shared
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            // 先发布最新请求，正在聚合解析的旧请求可以据此尽快退出。
+            state.request_id = request_id;
+            state.current = Some(track.clone());
+            state.loading = true;
+            state.playing = false;
+            state.finished = false;
+            state.position_ms = 0;
+            state.error = None;
+        }
         self.send(Command::Play {
             request_id,
             track,
-            quality: quality.to_owned(),
+            quality_index: quality_index.min(source::QUALITIES.len() - 1),
             use_proxy,
-            script,
+            scripts,
+            aggregate_sources,
         })?;
         self.request_id = request_id;
         Ok(request_id)
@@ -229,9 +244,10 @@ fn handle(command: Command, player: &mut Option<AudioPlayer>, shared: &Arc<Mutex
         Command::Play {
             request_id,
             track,
-            quality,
+            quality_index,
             use_proxy,
-            script,
+            scripts,
+            aggregate_sources,
         } => {
             if let Some(active) = player.as_mut() {
                 active.stop();
@@ -240,7 +256,16 @@ fn handle(command: Command, player: &mut Option<AudioPlayer>, shared: &Arc<Mutex
                 state.request_id = request_id;
                 state.current = Some(track.clone());
             });
-            start(track, &quality, use_proxy, script, player, shared);
+            start(
+                track,
+                quality_index,
+                use_proxy,
+                scripts,
+                aggregate_sources,
+                request_id,
+                player,
+                shared,
+            );
         }
         Command::Pause => {
             if let Some(player) = player.as_ref() {
@@ -296,9 +321,11 @@ fn handle(command: Command, player: &mut Option<AudioPlayer>, shared: &Arc<Mutex
 /// 解析整曲地址并开始播放；失败时把原因写进共享状态，前端会显示出来。
 fn start(
     track: Track,
-    quality: &str,
+    quality_index: usize,
     use_proxy: bool,
-    script: String,
+    scripts: Arc<[String]>,
+    aggregate_sources: bool,
+    request_id: u64,
     player: &mut Option<AudioPlayer>,
     shared: &Arc<Mutex<Shared>>,
 ) {
@@ -308,6 +335,9 @@ fn start(
         state.finished = false;
         state.position_ms = 0;
     });
+    if !is_current_request(shared, request_id) {
+        return;
+    }
     let Some(source_key) = source::source_key(track.source) else {
         fail(shared, "该歌曲暂不支持整曲解析");
         return;
@@ -316,13 +346,45 @@ fn start(
         fail(shared, "搜索结果缺少平台歌曲 ID");
         return;
     };
-    let url = match source::resolve_url(&script, source_key, &song_id, quality, use_proxy) {
-        Ok(url) => url,
-        Err(error) => {
-            fail(shared, &error);
+    let url = if aggregate_sources {
+        match resolve_aggregate_url(
+            scripts,
+            source_key,
+            song_id,
+            quality_index,
+            use_proxy,
+            shared,
+            request_id,
+        ) {
+            Ok(url) => url,
+            Err(ResolveFailure::Cancelled) => return,
+            Err(ResolveFailure::Message(error)) => {
+                fail(shared, &error);
+                return;
+            }
+        }
+    } else {
+        let Some(script) = scripts.first() else {
+            fail(shared, "没有可用的音源脚本");
             return;
+        };
+        match source::resolve_url(
+            script,
+            source_key,
+            &song_id,
+            source::QUALITIES[quality_index.min(source::QUALITIES.len() - 1)],
+            use_proxy,
+        ) {
+            Ok(url) => url,
+            Err(error) => {
+                fail(shared, &error);
+                return;
+            }
         }
     };
+    if !is_current_request(shared, request_id) {
+        return;
+    }
     // 播放器按需创建：没播过歌就不占用音频设备。
     if player.is_none() {
         match AudioPlayer::new() {
@@ -346,6 +408,10 @@ fn start(
             Err(error) => Err(error),
         },
     };
+    if !is_current_request(shared, request_id) {
+        active.stop();
+        return;
+    }
     match result {
         Ok(()) => {
             let (volume, spatial, strength) = read_volume_and_spatial(shared);
@@ -361,6 +427,142 @@ fn start(
         }
         Err(error) => fail(shared, &error),
     }
+}
+
+#[derive(Debug)]
+enum ResolveFailure {
+    Cancelled,
+    Message(String),
+}
+
+enum ResolveEvent {
+    Success { quality_index: usize, url: String },
+    Failed { quality_index: usize },
+}
+
+/// 并发询问所有音源，并在不牺牲最高可用音质的前提下尽快选出结果。
+///
+/// 每个音源独占一个解析线程。线程先尝试用户要求的最高音质，失败后再
+/// 降级到下一档。协调器会立即接受同档音质中最先返回的结果，但只有在
+/// 所有更高音质的尝试都结束后才会返回较低音质，避免低音质结果抢跑。
+fn resolve_aggregate_url(
+    scripts: Arc<[String]>,
+    source_key: &'static str,
+    song_id: String,
+    quality_index: usize,
+    use_proxy: bool,
+    shared: &Arc<Mutex<Shared>>,
+    request_id: u64,
+) -> Result<String, ResolveFailure> {
+    let max_quality = quality_index.min(source::QUALITIES.len() - 1);
+    let (tx, rx) = mpsc::channel();
+    let source_count = scripts.len();
+    if source_count == 0 {
+        return Err(ResolveFailure::Message("没有可用的音源脚本".to_owned()));
+    }
+
+    for script in scripts.iter().cloned() {
+        let tx = tx.clone();
+        let song_id = song_id.clone();
+        let shared = Arc::clone(shared);
+        std::thread::spawn(move || {
+            for current_quality in (0..=max_quality).rev() {
+                if !is_current_request(&shared, request_id) {
+                    break;
+                }
+                let result = source::resolve_url(
+                    &script,
+                    source_key,
+                    &song_id,
+                    source::QUALITIES[current_quality],
+                    use_proxy,
+                );
+                match result {
+                    Ok(url) => {
+                        let _ = tx.send(ResolveEvent::Success {
+                            quality_index: current_quality,
+                            url,
+                        });
+                        break;
+                    }
+                    Err(_) => {
+                        if tx
+                            .send(ResolveEvent::Failed {
+                                quality_index: current_quality,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    drop(tx);
+
+    // pending[q] 表示当前仍在进行的 q 音质尝试数量。音源失败后会
+    // 在发送失败事件后继续发起下一档，因此下一档在这里同步加一。
+    let mut pending = [0usize; 3];
+    pending[max_quality] = source_count;
+    let mut best: Option<(usize, String)> = None;
+
+    loop {
+        if !is_current_request(shared, request_id) {
+            return Err(ResolveFailure::Cancelled);
+        }
+        let event = match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(event) => event,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        match event {
+            ResolveEvent::Success { quality_index, url } => {
+                pending[quality_index] = pending[quality_index].saturating_sub(1);
+                if best
+                    .as_ref()
+                    .is_none_or(|(best_quality, _)| quality_index > *best_quality)
+                {
+                    best = Some((quality_index, url));
+                }
+            }
+            ResolveEvent::Failed { quality_index } => {
+                pending[quality_index] = pending[quality_index].saturating_sub(1);
+                if quality_index > 0 {
+                    pending[quality_index - 1] += 1;
+                }
+            }
+        }
+
+        let Some((best_quality, _)) = best.as_ref() else {
+            continue;
+        };
+        let higher_pending = pending
+            .iter()
+            .enumerate()
+            .any(|(index, count)| index > *best_quality && *count > 0);
+        if !higher_pending {
+            return Ok(best.expect("best candidate exists").1);
+        }
+    }
+
+    if !is_current_request(shared, request_id) {
+        Err(ResolveFailure::Cancelled)
+    } else if let Some((_, url)) = best {
+        Ok(url)
+    } else {
+        Err(ResolveFailure::Message(
+            "所有音源都无法解析这首歌".to_owned(),
+        ))
+    }
+}
+
+fn is_current_request(shared: &Arc<Mutex<Shared>>, request_id: u64) -> bool {
+    shared
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .request_id
+        == request_id
 }
 
 fn fail(shared: &Arc<Mutex<Shared>>, message: &str) {

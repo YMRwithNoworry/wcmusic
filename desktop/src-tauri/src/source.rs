@@ -315,6 +315,21 @@ impl SourceStore {
         }
     }
 
+    /// 返回当前音源库的脚本快照，供后台并发解析使用。
+    ///
+    /// 脚本会被复制到拥有所有权的 `String` 中，异步任务因此不需要持有音源库锁。
+    pub fn scripts(&self) -> Vec<String> {
+        let mut scripts = Vec::with_capacity(BUNDLED_SOURCES.len() + self.imported.len() + 1);
+        scripts.push(built_in_script().to_owned());
+        scripts.extend(
+            BUNDLED_SOURCES
+                .iter()
+                .map(|source| source.script.to_owned()),
+        );
+        scripts.extend(self.imported.iter().map(|source| source.script.clone()));
+        scripts
+    }
+
     /// 列表：原有默认音源、打包音源、用户导入音源。
     pub fn list(&self) -> Vec<SourceView> {
         let mut views = vec![SourceView {
@@ -439,6 +454,7 @@ mod tests {
     fn the_built_in_script_is_active_by_default() {
         let store = SourceStore::new();
         assert_eq!(store.active_script(), built_in_script());
+        assert_eq!(store.scripts().len(), BUNDLED_SOURCES.len() + 1);
         let list = store.list();
         assert_eq!(list.len(), BUNDLED_SOURCES.len() + 1);
         assert!(list[0].active);
