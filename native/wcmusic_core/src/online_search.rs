@@ -137,13 +137,31 @@ pub fn search_online_with_proxy(
         ],
     };
 
-    let body = search_request(&params, channel, use_proxy).or_else(|error| {
-        if use_proxy {
-            search_request(&params, channel, false)
-        } else {
-            Err(error)
-        }
-    })?;
+    with_direct_fallback(use_proxy, |proxy| {
+        let body = search_request(&params, channel, proxy)?;
+        parse_search_body(channel, &body)
+    })
+}
+
+fn with_direct_fallback<T>(
+    use_proxy: bool,
+    mut request: impl FnMut(bool) -> Result<T, OnlineSearchError>,
+) -> Result<T, OnlineSearchError> {
+    match request(use_proxy) {
+        Ok(tracks) => Ok(tracks),
+        Err(proxy_error) if use_proxy => request(false).map_err(|direct_error| {
+            OnlineSearchError::Network(format!(
+                "代理搜索失败: {proxy_error}; 直连搜索失败: {direct_error}"
+            ))
+        }),
+        Err(error) => Err(error),
+    }
+}
+
+fn parse_search_body(
+    channel: OnlineSearchChannel,
+    body: &str,
+) -> Result<Vec<Track>, OnlineSearchError> {
     let body = body.trim_start_matches('\u{feff}');
     let value: Value = if channel == OnlineSearchChannel::Kuwo {
         json5::from_str(body).map_err(|_| OnlineSearchError::InvalidResponse(channel.label()))?
@@ -1672,6 +1690,72 @@ mod tests {
             assert_eq!(tracks.len(), 1);
             assert_eq!(tracks[0].id, expected_id);
         }
+    }
+
+    #[test]
+    fn parses_qq_search_payload_after_utf8_bom() {
+        let payload = serde_json::json!({
+            "code": 0,
+            "data": {
+                "song": {
+                    "list": [{
+                        "songmid": "3",
+                        "songname": "QQ歌",
+                        "singer": [{"name": "歌手"}],
+                        "interval": 122
+                    }]
+                }
+            }
+        });
+        let body = format!("\u{feff}{payload}");
+
+        let tracks = parse_search_body(OnlineSearchChannel::QqMusic, &body).unwrap();
+
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "tx-3");
+        assert_eq!(tracks[0].title, "QQ歌");
+    }
+
+    #[test]
+    fn retries_online_search_directly_when_proxy_response_is_invalid() {
+        let mut attempts = Vec::new();
+        let result = with_direct_fallback(true, |use_proxy| {
+            attempts.push(use_proxy);
+            if use_proxy {
+                Err(OnlineSearchError::InvalidResponse("QQ 音乐"))
+            } else {
+                Ok("direct response")
+            }
+        });
+
+        assert_eq!(result.unwrap(), "direct response");
+        assert_eq!(attempts, [true, false]);
+    }
+
+    #[test]
+    fn does_not_retry_online_search_without_a_proxy() {
+        let mut attempts = Vec::new();
+        let result: Result<(), _> = with_direct_fallback(false, |use_proxy| {
+            attempts.push(use_proxy);
+            Err(OnlineSearchError::Network("direct failure".to_owned()))
+        });
+
+        assert!(
+            matches!(result, Err(OnlineSearchError::Network(error)) if error == "direct failure")
+        );
+        assert_eq!(attempts, [false]);
+    }
+
+    /// 需要联网：验证 QQ 音乐搜索接口仍返回可解析的歌曲结果。
+    /// 手动运行：`cargo test --manifest-path native/wcmusic_core/Cargo.toml -- --ignored live_qq_music_search`
+    #[test]
+    #[ignore = "需要联网调用 QQ 音乐搜索"]
+    fn live_qq_music_search_returns_tracks() {
+        let tracks = search_online_with_proxy("周杰伦", OnlineSearchChannel::QqMusic, 5, false)
+            .expect("QQ 音乐在线搜索失败");
+
+        assert!(!tracks.is_empty(), "QQ 音乐搜索没有返回歌曲");
+        assert!(tracks.iter().all(|track| track.source == TrackSource::Tx));
     }
 
     #[test]
