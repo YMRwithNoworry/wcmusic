@@ -271,18 +271,24 @@ impl OverlayView {
         let elapsed_ms = if snapshot.playing {
             now.saturating_duration_since(self.sampled_at)
                 .as_millis()
-                .min(400) as f64
+                .min(400) as u64
         } else {
-            0.0
+            0
         };
-        let position_ms = (snapshot.position_ms as f64 + elapsed_ms + self.style.offset_ms as f64)
-            .max(0.0) as f32;
+        let playback_position_ms = crate::lyrics::extrapolate_position_ms(
+            snapshot.position_ms,
+            snapshot.playing,
+            elapsed_ms,
+        )
+        .saturating_add_signed(self.style.offset_ms);
+        let lyric_position_ms =
+            crate::lyrics::karaoke_position_ms(playback_position_ms, self.style.karaoke);
         let line_count = self.lines.len();
         let current_ix = if line_count == 0 {
             0
         } else {
             self.lines
-                .partition_point(|line| line.time_ms as f32 <= position_ms)
+                .partition_point(|line| line.time_ms <= lyric_position_ms)
                 .saturating_sub(1)
                 .min(line_count - 1)
         };
@@ -292,16 +298,12 @@ impl OverlayView {
             .map(|line| line.time_ms)
             .unwrap_or_else(|| self.lines.get(current_ix).map_or(0, |line| line.time_ms));
         let current_time = self.lines.get(current_ix).map_or(0, |line| line.time_ms);
-        let karaoke_progress = if next_time > current_time {
-            ((position_ms - current_time as f32) / (next_time - current_time) as f32)
-                .clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let line_progress =
+            crate::lyrics::lyric_line_progress(lyric_position_ms, current_time, next_time);
         let displayed_ix = if matches!(self.style.animation, crate::lyrics::LyricsAnimation::Off) {
             current_ix as f32
         } else {
-            current_ix as f32 + karaoke_progress
+            current_ix as f32 + line_progress
         };
         let visible_count = line_count.min(5);
         let center_ix =
@@ -317,11 +319,7 @@ impl OverlayView {
                 translation: line.translation.clone(),
                 emphasis,
                 current: ix == current_ix,
-                karaoke_progress: if ix == current_ix {
-                    karaoke_progress
-                } else {
-                    0.0
-                },
+                karaoke_progress: if ix == current_ix { line_progress } else { 0.0 },
             })
         });
         let empty_message = if line_count > 0 {
@@ -753,15 +751,32 @@ fn native_handle(window: &Window) -> Result<isize, String> {
 fn set_native_style(hwnd: isize, style: &LyricsStyle, paused: bool) -> Result<(), String> {
     use windows_sys::Win32::{
         Foundation::HWND,
+        Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute},
         UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+            GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowLongPtrW,
+            SetWindowPos, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TRANSPARENT,
         },
     };
 
     let hwnd = hwnd as HWND;
     unsafe {
+        let mut window_style =
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, GWL_STYLE);
+        window_style &= !((WS_BORDER | WS_DLGFRAME | WS_CAPTION) as isize);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, window_style);
+
+        // Windows 11 draws a DWM frame around otherwise borderless top-level windows.
+        // Hide that native frame while leaving custom resize handles and WS_THICKFRAME intact.
+        let border_color = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            (&border_color as *const u32).cast(),
+            std::mem::size_of_val(&border_color) as u32,
+        );
+
         let mut ex_style =
             windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         ex_style |= WS_EX_LAYERED as isize;

@@ -33,8 +33,11 @@ const CONTENT_INSET: f32 = 14.0;
 const TOOLBAR_TOP: f32 = 40.0;
 const TOOLBAR_RESERVED_WIDTH: f32 = 344.0;
 const ANIMATION_SECONDS: f32 = 0.42;
-/// How far the smoothed karaoke position may run ahead of the real playback position.
-const KARAOKE_LEAD_MS: f32 = 320.0;
+// 卡拉 OK 高亮相对音频输出的补偿量。
+///
+/// 播放位置来自音频线程的采样，系统音频缓冲和前端轮询会让高亮看起来落后于人声。
+/// 行切换与颜色填充使用同一个提前后的位置，避免两者彼此错开。
+const KARAOKE_LEAD_MS: u64 = 320;
 
 /// 位置外推的上限。
 ///
@@ -46,11 +49,37 @@ const POSITION_EXTRAPOLATION_LIMIT_MS: u64 = 400;
 ///
 /// 位置回调是 250ms 粒度，只按回调切行会让歌词稳定慢半拍：这一拍里音乐早就唱到
 /// 下一句了。播放中用真实经过时间补齐，暂停或回调超时则保持原值。
-fn extrapolate_position_ms(position_ms: u64, playing: bool, since_sample_ms: u64) -> u64 {
+pub(crate) fn extrapolate_position_ms(
+    position_ms: u64,
+    playing: bool,
+    since_sample_ms: u64,
+) -> u64 {
     if !playing {
         return position_ms;
     }
     position_ms.saturating_add(since_sample_ms.min(POSITION_EXTRAPOLATION_LIMIT_MS))
+}
+
+/// 计算卡拉 OK 显示使用的播放位置，让行切换和颜色填充保持同步。
+pub(crate) fn karaoke_position_ms(position_ms: u64, enabled: bool) -> u64 {
+    if enabled {
+        position_ms.saturating_add(KARAOKE_LEAD_MS)
+    } else {
+        position_ms
+    }
+}
+
+pub(crate) fn lyric_line_progress(
+    position_ms: u64,
+    current_time_ms: u64,
+    next_time_ms: u64,
+) -> f32 {
+    if next_time_ms <= current_time_ms {
+        return 0.0;
+    }
+
+    (position_ms.saturating_sub(current_time_ms) as f64 / (next_time_ms - current_time_ms) as f64)
+        .clamp(0.0, 1.0) as f32
 }
 
 /// 可选字体，与主界面设置共用。第一项是默认字体（微软雅黑）。
@@ -1299,6 +1328,24 @@ mod tests {
         assert_eq!(extrapolate_position_ms(1_000, true, 10_000), 1_400);
         // 边界值本身不被截断。
         assert_eq!(extrapolate_position_ms(0, true, 400), 400);
+    }
+
+    #[test]
+    fn karaoke_position_leads_line_switches_and_fills_together() {
+        assert_eq!(karaoke_position_ms(1_000, true), 1_320);
+        assert_eq!(karaoke_position_ms(1_000, false), 1_000);
+        assert_eq!(karaoke_position_ms(680, true), 1_000);
+        assert_eq!(karaoke_position_ms(u64::MAX - 10, true), u64::MAX);
+    }
+
+    #[test]
+    fn karaoke_progress_uses_the_same_advanced_line_position() {
+        assert_eq!(lyric_line_progress(1_000, 500, 1_500), 0.5);
+        let displayed_position = karaoke_position_ms(1_000, true);
+        assert_eq!(lyric_line_progress(displayed_position, 500, 1_500), 0.82);
+        let line_end_position = karaoke_position_ms(1_180, true);
+        assert_eq!(lyric_line_progress(line_end_position, 500, 1_500), 1.0);
+        assert_eq!(lyric_line_progress(1_000, 500, 500), 0.0);
     }
 
     #[test]
