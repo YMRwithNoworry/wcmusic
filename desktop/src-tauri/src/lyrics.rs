@@ -438,7 +438,24 @@ pub fn fetch_lyrics(track: &Track, use_proxy: bool) -> Result<Vec<LyricLine>, St
     if matches!(track.source, TrackSource::Mg | TrackSource::Custom) {
         return fetch_matching_platform_lyrics(track, use_proxy);
     }
-    fetch_platform_lyrics(track, use_proxy)
+
+    let mut lines = fetch_platform_lyrics(track, use_proxy)?;
+    if !lines.is_empty() && lines.iter().all(|line| lyric_translation(line).is_some()) {
+        return Ok(lines);
+    }
+
+    let candidate_lines = fetch_matching_platform_lyrics_for_source(track, use_proxy);
+    if lines.is_empty() {
+        return Ok(merge_matching_platform_lyrics(candidate_lines));
+    }
+
+    for candidate_lines in candidate_lines {
+        merge_missing_platform_translations(&mut lines, &candidate_lines);
+        if lines.iter().all(|line| lyric_translation(line).is_some()) {
+            break;
+        }
+    }
+    Ok(lines)
 }
 
 fn fetch_platform_lyrics(track: &Track, use_proxy: bool) -> Result<Vec<LyricLine>, String> {
@@ -472,9 +489,43 @@ fn fetch_matching_platform_lyrics(
     track: &Track,
     use_proxy: bool,
 ) -> Result<Vec<LyricLine>, String> {
+    Ok(merge_matching_platform_lyrics(
+        fetch_matching_platform_lyrics_for_source(track, use_proxy),
+    ))
+}
+
+fn merge_matching_platform_lyrics(mut results: Vec<Vec<LyricLine>>) -> Vec<LyricLine> {
+    let Some(primary_index) = results
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, lines)| {
+            (
+                lines.len(),
+                lines
+                    .iter()
+                    .filter(|line| lyric_translation(line).is_some())
+                    .count(),
+            )
+        })
+        .map(|(index, _)| index)
+    else {
+        return Vec::new();
+    };
+
+    let mut primary = results.swap_remove(primary_index);
+    for candidate in results {
+        merge_missing_platform_translations(&mut primary, &candidate);
+    }
+    primary
+}
+
+fn fetch_matching_platform_lyrics_for_source(
+    track: &Track,
+    use_proxy: bool,
+) -> Vec<Vec<LyricLine>> {
     let title = normalize_lyric_match_text(&track.title);
     if title.is_empty() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let query = if track.artist.trim().is_empty() {
         track.title.clone()
@@ -498,6 +549,7 @@ fn fetch_matching_platform_lyrics(
             .collect::<Vec<_>>()
     });
     candidates.dedup_by(|left, right| left.source == right.source && left.id == right.id);
+    candidates.retain(|candidate| candidate.source != track.source);
     let results = std::thread::scope(|scope| {
         let requests = candidates
             .iter()
@@ -508,15 +560,55 @@ fn fetch_matching_platform_lyrics(
             .filter(|lines| !lines.is_empty())
             .collect::<Vec<_>>()
     });
-    Ok(results
-        .into_iter()
-        .max_by_key(|lines| {
-            lines
-                .iter()
-                .filter(|line| line.translation.is_some())
-                .count()
-        })
-        .unwrap_or_default())
+    results
+}
+
+fn lyric_translation(line: &LyricLine) -> Option<&str> {
+    usable_translation(line.translation.as_deref()?)
+        .filter(|translation| *translation != line.text.trim())
+}
+
+fn merge_missing_platform_translations(lines: &mut [LyricLine], candidates: &[LyricLine]) -> usize {
+    let mut pairs = Vec::new();
+    for (line_index, line) in lines.iter().enumerate() {
+        if lyric_translation(line).is_some() {
+            continue;
+        }
+        let normalized_text = normalize_lyric_match_text(&line.text);
+        for (candidate_index, candidate) in candidates.iter().enumerate() {
+            if lyric_translation(candidate).is_none() {
+                continue;
+            }
+            let same_text = !normalized_text.is_empty()
+                && normalized_text == normalize_lyric_match_text(&candidate.text);
+            if same_text {
+                pairs.push((
+                    line.time_ms.abs_diff(candidate.time_ms),
+                    line_index,
+                    candidate_index,
+                ));
+            }
+        }
+    }
+    pairs.sort_unstable();
+
+    let mut used_lines = vec![false; lines.len()];
+    let mut used_candidates = vec![false; candidates.len()];
+    let mut merged = 0;
+    for (_, line_index, candidate_index) in pairs {
+        if used_lines[line_index] || used_candidates[candidate_index] {
+            continue;
+        }
+        let Some(translation) = lyric_translation(&candidates[candidate_index]) else {
+            continue;
+        };
+        lines[line_index].translation = Some(translation.to_owned());
+        used_lines[line_index] = true;
+        used_candidates[candidate_index] = true;
+        merged += 1;
+    }
+
+    merged
 }
 
 fn matches_lyric_track(original: &Track, candidate: &Track) -> bool {
@@ -1161,6 +1253,67 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].translation.as_deref(), Some("First line"));
         assert_eq!(lines[1].translation.as_deref(), Some("Second line"));
+    }
+
+    #[test]
+    fn merges_missing_platform_translations_by_lyric_text() {
+        let mut primary = parse_lrc_with_translation(
+            "[00:01.00]夢ならば\n[00:03.00]どれほどよかったでしょう\n[00:05.00]未だにあなたのことを夢にみる",
+            "",
+        );
+        let alternate = parse_lrc_with_translation(
+            "[00:01.20]夢ならば\n[00:03.20]どれほどよかったでしょう\n[00:05.20]未だにあなたのことを夢にみる",
+            "[00:01.20]如果只是一场梦\n[00:03.20]那该有多好",
+        );
+
+        let merged = merge_missing_platform_translations(&mut primary, &alternate);
+
+        assert_eq!(merged, 2);
+        assert_eq!(primary[0].translation.as_deref(), Some("如果只是一场梦"));
+        assert_eq!(primary[1].translation.as_deref(), Some("那该有多好"));
+        assert_eq!(primary[2].translation, None);
+    }
+
+    #[test]
+    fn does_not_merge_platform_translations_by_timestamp_alone() {
+        let mut primary = parse_lrc_with_translation("[00:01.00]第一句", "");
+        let alternate = parse_lrc_with_translation(
+            "[00:01.10]完全不同的歌词",
+            "[00:01.10]A translation for another lyric",
+        );
+
+        assert_eq!(
+            merge_missing_platform_translations(&mut primary, &alternate),
+            0
+        );
+        assert_eq!(primary[0].translation, None);
+    }
+
+    #[test]
+    fn combines_translations_from_matching_platform_sources() {
+        let complete_lyrics = parse_lrc_with_translation(
+            "[00:01.00]First line!\n[00:03.00]Second line.\n[00:05.00]Third line",
+            "",
+        );
+        let first_translation = parse_lrc_with_translation(
+            "[00:01.00]First line\n[00:03.00]Second line\n[00:05.00]Third line",
+            "[00:01.00]第一句",
+        );
+        let second_translation = parse_lrc_with_translation(
+            "[00:01.00]First line\n[00:03.00]Second line\n[00:05.00]Third line",
+            "[00:03.00]第二句\n[00:05.00]第三句",
+        );
+
+        let merged = merge_matching_platform_lyrics(vec![
+            first_translation,
+            complete_lyrics,
+            second_translation,
+        ]);
+
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].translation.as_deref(), Some("第一句"));
+        assert_eq!(merged[1].translation.as_deref(), Some("第二句"));
+        assert_eq!(merged[2].translation.as_deref(), Some("第三句"));
     }
 
     #[test]
