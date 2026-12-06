@@ -13,6 +13,7 @@ use crate::lyrics::{LyricLine, LyricsStyle};
 use super::{Desktop, Player};
 
 const DESKTOP_LYRIC_FONT_SCALE: f32 = 0.85;
+const DESKTOP_LYRIC_LINE_TRANSITION: Duration = Duration::from_millis(420);
 
 #[derive(Clone)]
 pub(super) struct Overlay {
@@ -108,6 +109,14 @@ impl Overlay {
             view.font_family = style.font_family.clone().into();
             view.style = style.clone();
             view.native_interactive = !style.locked && !(style.hide_when_paused && !playing);
+            let now = Instant::now();
+            let animate_line_change = !cx.reduce_motion()
+                && !matches!(style.animation, crate::lyrics::LyricsAnimation::Off);
+            view.line_transition.set_target(
+                view.current_line_index(now, cx),
+                now,
+                animate_line_change,
+            );
             cx.notify();
         });
         if let Err(error) = set_native_style(self.native_handle, &style, !playing) {
@@ -129,6 +138,7 @@ struct OverlayView {
     font_family: SharedString,
     lines: Vec<PreparedLine>,
     track_key: Option<(String, String)>,
+    line_transition: LineTransition,
     has_translation: bool,
     sampled_at: Instant,
     native_handle: isize,
@@ -155,6 +165,7 @@ impl OverlayView {
             style,
             lines: Vec::new(),
             track_key: None,
+            line_transition: LineTransition::new(None, Instant::now()),
             has_translation: false,
             sampled_at: Instant::now(),
             native_handle,
@@ -165,9 +176,21 @@ impl OverlayView {
             _bounds_subscription: None,
         };
         view.refresh_player_data(cx);
+        let now = Instant::now();
+        view.line_transition
+            .reset(view.current_line_index(now, cx), now);
         let player_subscription = cx.observe(&player, |this, _, cx| {
-            this.sampled_at = Instant::now();
-            this.refresh_player_data(cx);
+            let now = Instant::now();
+            this.sampled_at = now;
+            if this.refresh_player_data(cx) {
+                this.line_transition
+                    .reset(this.current_line_index(now, cx), now);
+            } else {
+                let animate = !cx.reduce_motion()
+                    && !matches!(this.style.animation, crate::lyrics::LyricsAnimation::Off);
+                this.line_transition
+                    .set_target(this.current_line_index(now, cx), now, animate);
+            }
             this.apply_player_interaction(cx);
             cx.notify();
         });
@@ -179,7 +202,7 @@ impl OverlayView {
         view
     }
 
-    fn refresh_player_data(&mut self, cx: &App) {
+    fn refresh_player_data(&mut self, cx: &App) -> bool {
         let player = self.player.read(cx);
         let track_key = player
             .snapshot
@@ -207,7 +230,7 @@ impl OverlayView {
                             })
                 });
         if !lines_changed {
-            return;
+            return false;
         }
         self.track_key = track_key;
         self.lines = player
@@ -216,6 +239,37 @@ impl OverlayView {
             .map(|line| PreparedLine::from(line))
             .collect();
         self.has_translation = self.lines.iter().any(|line| line.translation.is_some());
+        true
+    }
+
+    fn lyric_position_ms(&self, now: Instant, cx: &App) -> u64 {
+        let snapshot = &self.player.read(cx).snapshot;
+        let elapsed_ms = if snapshot.playing {
+            now.saturating_duration_since(self.sampled_at)
+                .as_millis()
+                .min(400) as u64
+        } else {
+            0
+        };
+        crate::lyrics::karaoke_position_ms(
+            crate::lyrics::extrapolate_position_ms(
+                snapshot.position_ms,
+                snapshot.playing,
+                elapsed_ms,
+            )
+            .saturating_add_signed(self.style.offset_ms),
+            self.style.karaoke,
+        )
+    }
+
+    fn current_line_index(&self, now: Instant, cx: &App) -> Option<usize> {
+        let line_count = self.lines.len();
+        (line_count > 0).then(|| {
+            self.lines
+                .partition_point(|line| line.time_ms <= self.lyric_position_ms(now, cx))
+                .saturating_sub(1)
+                .min(line_count - 1)
+        })
     }
 
     fn apply_player_interaction(&mut self, cx: &App) {
@@ -270,21 +324,7 @@ impl OverlayView {
     fn drawing(&self, now: Instant, cx: &App) -> Drawing {
         let player = self.player.read(cx);
         let snapshot = &player.snapshot;
-        let elapsed_ms = if snapshot.playing {
-            now.saturating_duration_since(self.sampled_at)
-                .as_millis()
-                .min(400) as u64
-        } else {
-            0
-        };
-        let playback_position_ms = crate::lyrics::extrapolate_position_ms(
-            snapshot.position_ms,
-            snapshot.playing,
-            elapsed_ms,
-        )
-        .saturating_add_signed(self.style.offset_ms);
-        let lyric_position_ms =
-            crate::lyrics::karaoke_position_ms(playback_position_ms, self.style.karaoke);
+        let lyric_position_ms = self.lyric_position_ms(now, cx);
         let line_count = self.lines.len();
         let current_ix = if line_count == 0 {
             0
@@ -302,13 +342,10 @@ impl OverlayView {
         let current_time = self.lines.get(current_ix).map_or(0, |line| line.time_ms);
         let line_progress =
             crate::lyrics::lyric_line_progress(lyric_position_ms, current_time, next_time);
-        let displayed_progress =
-            if matches!(self.style.animation, crate::lyrics::LyricsAnimation::Off) {
-                0.0
-            } else {
-                crate::lyrics::ease_in_out(line_progress)
-            };
-        let displayed_ix = current_ix as f32 + displayed_progress;
+        let animation_enabled =
+            !matches!(self.style.animation, crate::lyrics::LyricsAnimation::Off)
+                && !cx.reduce_motion();
+        let displayed_ix = self.line_transition.position_at(now, animation_enabled);
         let visible_range = crate::lyrics::visible_lyric_range(displayed_ix, line_count);
         let rows = std::array::from_fn(|slot| {
             let (first_ix, last_ix) = visible_range?;
@@ -371,10 +408,17 @@ impl OverlayView {
 
 impl Render for OverlayView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.player.read(cx).snapshot.playing && !cx.reduce_motion() {
+        let now = Instant::now();
+        let reduce_motion = cx.reduce_motion();
+        let playing = self.player.read(cx).snapshot.playing;
+        let karaoke_animating = self.style.karaoke && playing;
+        let line_animating = !reduce_motion
+            && !matches!(self.style.animation, crate::lyrics::LyricsAnimation::Off)
+            && self.line_transition.is_animating(now);
+        if (karaoke_animating && !reduce_motion) || line_animating {
             window.request_animation_frame();
         }
-        let drawing = self.drawing(Instant::now(), cx);
+        let drawing = self.drawing(now, cx);
         let close = (!self.style.locked).then(|| {
             IconButton::new("lyrics-close", IconName::X)
                 .size(ControlSize::Sm)
@@ -411,6 +455,64 @@ impl Render for OverlayView {
             surface = add_resize_handles(surface);
         }
         surface
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LineTransition {
+    target_index: Option<usize>,
+    from_position: f32,
+    to_position: f32,
+    started_at: Instant,
+}
+
+impl LineTransition {
+    fn new(target_index: Option<usize>, now: Instant) -> Self {
+        let position = target_index.unwrap_or_default() as f32;
+        Self {
+            target_index,
+            from_position: position,
+            to_position: position,
+            started_at: now,
+        }
+    }
+
+    fn reset(&mut self, target_index: Option<usize>, now: Instant) {
+        *self = Self::new(target_index, now);
+    }
+
+    fn set_target(&mut self, target_index: Option<usize>, now: Instant, animate: bool) {
+        if target_index == self.target_index {
+            return;
+        }
+
+        let target_position = target_index.unwrap_or_default() as f32;
+        let current_position = self.position_at(now, true);
+        let should_animate = animate && self.target_index.is_some();
+        self.target_index = target_index;
+        self.from_position = if should_animate {
+            current_position
+        } else {
+            target_position
+        };
+        self.to_position = target_position;
+        self.started_at = now;
+    }
+
+    fn position_at(&self, now: Instant, animate: bool) -> f32 {
+        if !animate || !self.is_animating(now) {
+            return self.to_position;
+        }
+
+        let progress = now.saturating_duration_since(self.started_at).as_secs_f32()
+            / DESKTOP_LYRIC_LINE_TRANSITION.as_secs_f32();
+        let eased = crate::lyrics::ease_in_out(progress);
+        self.from_position + (self.to_position - self.from_position) * eased
+    }
+
+    fn is_animating(&self, now: Instant) -> bool {
+        self.from_position != self.to_position
+            && now.saturating_duration_since(self.started_at) < DESKTOP_LYRIC_LINE_TRANSITION
     }
 }
 
@@ -869,8 +971,66 @@ fn set_native_style(_hwnd: isize, _style: &LyricsStyle, _paused: bool) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::fit_overlay_font_size;
+    use super::{LineTransition, fit_overlay_font_size};
     use gpui::px;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn desktop_lyric_position_stays_still_until_the_current_line_changes() {
+        let start = Instant::now();
+        let mut transition = LineTransition::new(Some(4), start);
+
+        transition.set_target(Some(4), start + Duration::from_secs(2), true);
+
+        assert_eq!(
+            transition.position_at(start + Duration::from_secs(4), true),
+            4.0
+        );
+        assert!(!transition.is_animating(start + Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn desktop_lyric_position_eases_only_when_the_current_line_changes() {
+        let start = Instant::now();
+        let mut transition = LineTransition::new(Some(4), start);
+        transition.set_target(Some(5), start + Duration::from_secs(1), true);
+
+        assert_eq!(
+            transition.position_at(start + Duration::from_secs(1), true),
+            4.0
+        );
+        assert!(
+            (transition.position_at(start + Duration::from_millis(1_210), true) - 4.5).abs()
+                < 0.001
+        );
+        assert_eq!(
+            transition.position_at(start + Duration::from_millis(1_420), true),
+            5.0
+        );
+        assert!(!transition.is_animating(start + Duration::from_millis(1_420)));
+    }
+
+    #[test]
+    fn desktop_lyric_line_transition_can_be_disabled_or_reset() {
+        let start = Instant::now();
+        let mut transition = LineTransition::new(Some(4), start);
+        transition.set_target(Some(5), start + Duration::from_secs(1), false);
+
+        assert_eq!(
+            transition.position_at(start + Duration::from_secs(1), true),
+            5.0
+        );
+        assert!(!transition.is_animating(start + Duration::from_secs(1)));
+
+        transition.set_target(Some(6), start + Duration::from_secs(2), true);
+        transition.reset(Some(2), start + Duration::from_millis(2_100));
+
+        assert_eq!(
+            transition.position_at(start + Duration::from_millis(2_100), true),
+            2.0
+        );
+        assert!(!transition.is_animating(start + Duration::from_millis(2_100)));
+    }
 
     #[test]
     fn overlay_font_size_shrinks_for_translated_rows_in_short_windows() {
