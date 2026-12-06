@@ -149,7 +149,6 @@ impl Default for SourceStore {
 struct PersistedSourceStore {
     imported: Vec<PersistedImportedSource>,
     next_imported_id: u64,
-    active: SourceId,
 }
 
 impl Default for PersistedSourceStore {
@@ -157,7 +156,6 @@ impl Default for PersistedSourceStore {
         Self {
             imported: Vec::new(),
             next_imported_id: 0,
-            active: SourceId::Default,
         }
     }
 }
@@ -174,7 +172,7 @@ impl SourceStore {
         Self::default()
     }
 
-    /// 启动时恢复导入音源及上次选择的音源。
+    /// 启动时恢复导入音源，默认使用内部音乐。
     pub fn load() -> Self {
         let Some(path) = persisted_path() else {
             eprintln!("无法确定音源保存目录，导入音源不会跨重启保留");
@@ -235,11 +233,6 @@ impl SourceStore {
                 .max()
                 .unwrap_or(0),
         );
-        if let SourceId::Imported(id) = persisted.active {
-            if store.imported.iter().any(|source| source.id == id) {
-                store.active = SourceId::Imported(id);
-            }
-        }
         store
     }
 
@@ -261,7 +254,6 @@ impl SourceStore {
                 })
                 .collect(),
             next_imported_id: self.next_imported_id,
-            active: self.active,
         };
         let json = serde_json::to_vec_pretty(&persisted)
             .map_err(|error| format!("序列化导入音源失败：{error}"))?;
@@ -582,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn imported_sources_and_selection_survive_reload() {
+    fn imported_sources_survive_reload_and_default_to_internal_music() {
         let directory = std::env::temp_dir().join(format!(
             "wcmusic-source-store-test-{}-{}",
             std::process::id(),
@@ -596,7 +588,18 @@ mod tests {
         let imported = store
             .import("测试音源".to_owned(), built_in_script().to_owned())
             .expect("音源应导入并保存");
-        store.select(SourceId::Default).expect("保存内置音源选择");
+        assert_eq!(store.active, imported.id);
+
+        let persisted_json = std::fs::read_to_string(&path).expect("读取已保存音源");
+        let mut persisted: serde_json::Value =
+            serde_json::from_str(&persisted_json).expect("保存文件应是有效 JSON");
+        assert!(persisted.get("active").is_none());
+        persisted["active"] = serde_json::json!({"Imported": imported.id});
+        std::fs::write(
+            &path,
+            serde_json::to_vec_pretty(&persisted).expect("序列化旧格式音源数据"),
+        )
+        .expect("写入旧格式音源数据");
 
         let loaded = SourceStore::load_from(path);
         let sources = loaded.list();
@@ -604,7 +607,12 @@ mod tests {
         assert_eq!(sources[1].id, imported.id);
         assert_eq!(sources[1].name, imported.name);
         assert!(sources[0].active);
+        assert!(!sources[1].active);
         assert_eq!(loaded.next_imported_id, 1);
+
+        let (playback_scripts, aggregate) = loaded.playback_sources(false);
+        assert!(aggregate);
+        assert_eq!(playback_scripts.len(), BUNDLED_SOURCES.len() + 1);
 
         std::fs::remove_dir_all(directory).expect("清理测试目录");
     }
