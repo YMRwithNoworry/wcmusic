@@ -43,6 +43,10 @@ impl Platform {
         if hwnd.is_none() {
             eprintln!("获取主窗口 HWND 失败，系统托盘窗口控制不可用");
         }
+        #[cfg(windows)]
+        if let Some(hwnd) = hwnd {
+            set_window_icon(hwnd);
+        }
 
         #[cfg(windows)]
         let tray = if hwnd.is_some() { build_tray() } else { None };
@@ -212,6 +216,40 @@ fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
 #[cfg(windows)]
 fn is_valid_hwnd(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) != 0 }
+}
+
+#[cfg(windows)]
+fn set_window_icon(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LoadImageW, SendMessageW, WM_SETICON,
+    };
+
+    const APP_ICON_RESOURCE: usize = 1;
+
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        if module.is_null() {
+            eprintln!("获取应用模块句柄失败，无法设置窗口图标");
+            return;
+        }
+
+        let icon = LoadImageW(
+            module,
+            APP_ICON_RESOURCE as *const u16,
+            IMAGE_ICON,
+            0,
+            0,
+            LR_DEFAULTSIZE,
+        );
+        if icon.is_null() {
+            eprintln!("加载内嵌应用图标失败");
+            return;
+        }
+
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, icon as isize);
+    }
 }
 
 #[cfg(windows)]
