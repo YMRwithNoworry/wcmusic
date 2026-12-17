@@ -2817,10 +2817,8 @@ impl Desktop {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.set_lyrics_enabled(!this.settings.lyrics_enabled, window, cx);
                             }))
-                            .on_aux_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                                if event.is_right_click() {
-                                    this.toggle_lyrics_lock(window, cx);
-                                }
+                            .on_right_mouse_down(cx.listener(|this, _, window, cx| {
+                                this.toggle_lyrics_lock(window, cx);
                             })),
                     )
                     .child(

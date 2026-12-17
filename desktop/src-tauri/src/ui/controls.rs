@@ -55,6 +55,7 @@ impl ButtonStyle {
 }
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type MouseDown = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub(super) struct Button {
@@ -71,7 +72,7 @@ pub(super) struct Button {
     height: Pixels,
     disabled: bool,
     on_click: Option<Click>,
-    on_aux_click: Option<Click>,
+    on_right_mouse_down: Option<MouseDown>,
     menu: Option<ely_core::menus::Menu>,
 }
 
@@ -91,7 +92,7 @@ impl Button {
             height: px(32.),
             disabled: false,
             on_click: None,
-            on_aux_click: None,
+            on_right_mouse_down: None,
             menu: None,
         }
     }
@@ -159,11 +160,11 @@ impl Button {
         self
     }
 
-    pub(super) fn on_aux_click(
+    pub(super) fn on_right_mouse_down(
         mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_aux_click = Some(Box::new(handler));
+        self.on_right_mouse_down = Some(Box::new(handler));
         self
     }
 
@@ -273,8 +274,8 @@ impl RenderOnce for Button {
                     .active(move |button| button.bg(style.active))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .when_some(self.on_click, |button, click| button.on_click(click))
-                    .when_some(self.on_aux_click, |button, click| {
-                        button.on_aux_click(click)
+                    .when_some(self.on_right_mouse_down, |button, mouse_down| {
+                        button.on_mouse_down(MouseButton::Right, mouse_down)
                     })
             });
         button.style().refine(&self.style);
