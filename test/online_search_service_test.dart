@@ -78,29 +78,44 @@ void main() {
     expect(tracks.single.artworkUri, 'https://image.example/400.jpg');
   });
 
-  test('searches QQ Music and maps songmid', () async {
-    final server = await _jsonServer({
-      'data': {
-        'song': {
-          'list': [
-            {
-              'songmid': 'MID-7',
-              'songname': 'QQ 歌曲',
-              'singer': [
-                {'name': 'QQ 歌手'},
-              ],
-              'albumname': 'QQ 专辑',
-              'albummid': 'ALBUM-MID',
-              'interval': 201,
+  test('searches QQ Music with the current API and maps songmid', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final requestFuture = Completer<({String method, String body})>();
+    server.listen((request) async {
+      final body = await utf8.decoder.bind(request).join();
+      if (!requestFuture.isCompleted) {
+        requestFuture.complete((method: request.method, body: body));
+      }
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'music.search.SearchCgiService': {
+            'code': 0,
+            'data': {
+              'body': {
+                'song': {
+                  'list': [
+                    {
+                      'mid': 'MID-7',
+                      'name': 'QQ 歌曲',
+                      'singer': [
+                        {'name': 'QQ 歌手'},
+                      ],
+                      'album': {'name': 'QQ 专辑', 'mid': 'ALBUM-MID'},
+                      'interval': 201,
+                    },
+                  ],
+                },
+              },
             },
-          ],
-        },
-      },
+          },
+        }),
+      );
+      await request.response.close();
     });
     addTearDown(() => server.close(force: true));
-    final requestFuture = server.firstRequest;
     final service = MultiSourceOnlineSearchService(
-      qqSearchEndpoint: server.endpoint,
+      qqSearchEndpoint: Uri.parse('http://127.0.0.1:${server.port}/api'),
     );
 
     final tracks = await service.search(
@@ -108,13 +123,19 @@ void main() {
       page: 3,
       channel: OnlineSearchChannel.qqMusic,
     );
-    final requestUri = await requestFuture;
+    final capturedRequest = await requestFuture.future;
+    final requestBody = jsonDecode(capturedRequest.body) as Map;
+    final params =
+        (requestBody['music.search.SearchCgiService'] as Map)['param'] as Map;
 
-    expect(requestUri.queryParameters['w'], 'QQ 歌曲');
-    expect(requestUri.queryParameters['p'], '3');
+    expect(capturedRequest.method, 'POST');
+    expect(params['query'], 'QQ 歌曲');
+    expect(params['page_num'], 3);
+    expect(params['search_type'], 0);
     expect(tracks.single.source, TrackSource.tx);
     expect(tracks.single.sourceId, 'MID-7');
     expect(tracks.single.artist, 'QQ 歌手');
+    expect(tracks.single.album, 'QQ 专辑');
   });
 
   test('searches Netease and maps its song id', () async {

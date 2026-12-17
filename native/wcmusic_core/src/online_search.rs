@@ -34,8 +34,7 @@ impl OnlineSearchChannel {
         match self {
             Self::Kuwo => "https://search.kuwo.cn/r.s",
             Self::Kugou => "https://songsearch.kugou.com/song_search_v2",
-            // client_search_cp 当前返回 HTTP 500；search_for_qq_cp 返回相同的 data.song.list 结构。
-            Self::QqMusic => "https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp",
+            Self::QqMusic => "https://u.y.qq.com/cgi-bin/musicu.fcg",
             // 旧的 /api/search/get 只回 album.picId，没有封面地址（结果里封面一直是占位图）；
             // /api/cloudsearch/pc 返回 al.picUrl，响应结构（result.songs）与旧接口一致。
             Self::Netease => "https://music.163.com/api/cloudsearch/pc",
@@ -123,11 +122,9 @@ pub fn search_online_with_proxy(
             ("platform", "WebFilter".to_owned()),
         ],
         OnlineSearchChannel::QqMusic => vec![
-            ("w", keyword.to_owned()),
-            ("p", "1".to_owned()),
-            ("n", limit),
-            ("format", "json".to_owned()),
-            ("new_json", "1".to_owned()),
+            ("query", keyword.to_owned()),
+            ("page_num", "1".to_owned()),
+            ("num_per_page", limit),
         ],
         OnlineSearchChannel::Netease => vec![
             ("s", keyword.to_owned()),
@@ -179,6 +176,44 @@ fn search_request(
     use_proxy: bool,
 ) -> Result<String, OnlineSearchError> {
     let agent = shared_agent(use_proxy);
+    if channel == OnlineSearchChannel::QqMusic {
+        let query = params
+            .iter()
+            .find(|(key, _)| key.as_ref() == "query")
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_default();
+        let page = params
+            .iter()
+            .find(|(key, _)| key.as_ref() == "page_num")
+            .and_then(|(_, value)| value.parse::<u32>().ok())
+            .unwrap_or(1);
+        let limit = params
+            .iter()
+            .find(|(key, _)| key.as_ref() == "num_per_page")
+            .and_then(|(_, value)| value.parse::<u32>().ok())
+            .unwrap_or(30);
+        let payload = serde_json::json!({
+            "music.search.SearchCgiService": {
+                "module": "music.search.SearchCgiService",
+                "method": "DoSearchForQQMusicDesktop",
+                "param": {
+                    "query": query,
+                    "page_num": page,
+                    "num_per_page": limit,
+                    "search_type": 0,
+                }
+            }
+        });
+        let response = agent
+            .post(channel.endpoint())
+            .set("Accept", "application/json")
+            .set("Content-Type", "application/json")
+            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+            .set("Referer", channel.referer())
+            .send_string(&payload.to_string())
+            .map_err(|error| OnlineSearchError::Network(error.to_string()))?;
+        return read_response_text(response, channel.label());
+    }
     let mut request = agent.get(channel.endpoint());
     for (key, value) in params {
         request = request.query(key.as_ref(), value);
@@ -1327,7 +1362,10 @@ fn parse_response(
     let values = match channel {
         OnlineSearchChannel::Kuwo => value.get("abslist").and_then(Value::as_array),
         OnlineSearchChannel::Kugou => value.pointer("/data/lists").and_then(Value::as_array),
-        OnlineSearchChannel::QqMusic => value.pointer("/data/song/list").and_then(Value::as_array),
+        OnlineSearchChannel::QqMusic => value
+            .pointer("/music.search.SearchCgiService/data/body/song/list")
+            .or_else(|| value.pointer("/data/song/list"))
+            .and_then(Value::as_array),
         OnlineSearchChannel::Netease => value.pointer("/result/songs").and_then(Value::as_array),
     }
     .ok_or(OnlineSearchError::InvalidResponse(channel.label()))?;
@@ -1714,6 +1752,38 @@ mod tests {
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].id, "tx-3");
         assert_eq!(tracks[0].title, "QQ歌");
+    }
+
+    #[test]
+    fn parses_current_qq_music_search_response() {
+        let response = serde_json::json!({
+            "code": 0,
+            "music.search.SearchCgiService": {
+                "code": 0,
+                "data": {
+                    "body": {
+                        "song": {
+                            "list": [{
+                                "mid": "MID-7",
+                                "name": "QQ 歌曲",
+                                "singer": [{"name": "QQ 歌手"}],
+                                "album": {"name": "QQ 专辑", "mid": "ALBUM-MID"},
+                                "interval": 201
+                            }]
+                        }
+                    }
+                }
+            }
+        });
+
+        let tracks = parse_response(OnlineSearchChannel::QqMusic, &response).unwrap();
+
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "tx-MID-7");
+        assert_eq!(tracks[0].title, "QQ 歌曲");
+        assert_eq!(tracks[0].artist, "QQ 歌手");
+        assert_eq!(tracks[0].album, "QQ 专辑");
+        assert_eq!(tracks[0].duration_ms, 201_000);
     }
 
     #[test]

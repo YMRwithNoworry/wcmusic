@@ -83,7 +83,7 @@ class MultiSourceOnlineSearchService implements OnlineSearchService {
            Uri.https('songsearch.kugou.com', '/song_search_v2'),
        _qqSearchEndpoint =
            qqSearchEndpoint ??
-           Uri.https('c.y.qq.com', '/soso/fcgi-bin/search_for_qq_cp'),
+           Uri.https('u.y.qq.com', '/cgi-bin/musicu.fcg'),
        _neteaseSearchEndpoint =
            neteaseSearchEndpoint ??
            Uri.https('music.163.com', '/api/search/get'),
@@ -263,19 +263,25 @@ class MultiSourceOnlineSearchService implements OnlineSearchService {
   }
 
   Future<List<Track>> _searchQq(String keyword, int limit, int page) async {
-    final uri = _qqSearchEndpoint.replace(
-      queryParameters: {
-        ..._qqSearchEndpoint.queryParameters,
-        'w': keyword,
-        'p': page.toString(),
-        'n': limit.clamp(1, 50).toString(),
-        'format': 'json',
-        'new_json': '1',
+    final request = {
+      'music.search.SearchCgiService': {
+        'module': 'music.search.SearchCgiService',
+        'method': 'DoSearchForQQMusicDesktop',
+        'param': {
+          'query': keyword,
+          'page_num': page,
+          'num_per_page': limit.clamp(1, 50),
+          'search_type': 0,
+        },
       },
-    );
-    final decoded = await _getJson(uri);
-    final data = decoded is Map ? decoded['data'] : null;
-    final song = data is Map ? data['song'] : null;
+    };
+    final decoded = await _postJson(_qqSearchEndpoint, request);
+    final response = decoded is Map
+        ? decoded['music.search.SearchCgiService']
+        : null;
+    final data = response is Map ? response['data'] : null;
+    final body = data is Map ? data['body'] : null;
+    final song = body is Map ? body['song'] : null;
     final values = song is Map ? song['list'] : null;
     if (values is! List) {
       throw const FormatException('QQ 音乐返回了无法识别的数据');
@@ -283,8 +289,10 @@ class MultiSourceOnlineSearchService implements OnlineSearchService {
     final tracks = <Track>[];
     for (final value in values) {
       if (value is! Map) continue;
-      final sourceId = _text(value['songmid'] ?? value['mid']);
-      final title = _text(value['songname'] ?? value['name'] ?? value['title']);
+      final sourceId = _text(value['songmid'] ?? value['mid'] ?? value['id']);
+      final title = _text(
+        value['songname'] ?? value['name'] ?? value['title'],
+      );
       final singers = value['singer'];
       final artist = singers is List
           ? singers
@@ -326,6 +334,43 @@ class MultiSourceOnlineSearchService implements OnlineSearchService {
       );
     }
     return tracks;
+  }
+
+  Future<dynamic> _postJson(Uri uri, Object body) async {
+    final proxy = _proxyResolver(uri);
+    try {
+      return await _postJsonOnce(uri, body, proxy);
+    } on Object {
+      if (proxy == 'DIRECT' || _shouldBypassProxy(uri)) rethrow;
+      return _postJsonOnce(uri, body, 'DIRECT');
+    }
+  }
+
+  Future<dynamic> _postJsonOnce(Uri uri, Object body, String proxy) async {
+    final client = _clientFactory()
+      ..connectionTimeout = const Duration(seconds: 10)
+      ..findProxy = (_) => proxy;
+    try {
+      final request = await client.postUrl(uri);
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+      request.headers.set(HttpHeaders.userAgentHeader, 'WCMusic/1.0');
+      request.headers.set(HttpHeaders.refererHeader, _refererFor(uri));
+      final requestBody = utf8.encode(jsonEncode(body));
+      request.contentLength = requestBody.length;
+      request.add(requestBody);
+      final response = await request.close().timeout(
+        const Duration(seconds: 15),
+      );
+      if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>();
+        throw HttpException('在线服务返回 ${response.statusCode}', uri: uri);
+      }
+      final responseBody = await utf8.decoder.bind(response).join();
+      return jsonDecode(responseBody.replaceFirst('\ufeff', ''));
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<List<Track>> _searchNetease(
