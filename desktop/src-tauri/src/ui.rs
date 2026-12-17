@@ -1,7 +1,5 @@
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -121,7 +119,9 @@ pub(super) struct Desktop {
     preferences_scroll: ScrollHandle,
     playlist_detail_scroll: ScrollHandle,
     page_scroll: ScrollHandle,
-    mouse_scroll_animations: Rc<RefCell<Vec<MouseScrollAnimation>>>,
+    mouse_scroll_animations: Vec<MouseScrollAnimation>,
+    _mouse_scroll_animation_task: Option<Task<()>>,
+    mouse_scroll_animation_running: bool,
     now_playing_lyrics_following: bool,
     lyrics_scroll_interaction_active: bool,
     lyrics_follow_check_revision: u64,
@@ -180,7 +180,6 @@ impl Desktop {
         let preferences_scroll = ScrollHandle::new();
         let playlist_detail_scroll = ScrollHandle::new();
         let page_scroll = ScrollHandle::new();
-        let mouse_scroll_animations = Rc::default();
         let playback_sampled_at = Instant::now();
         let player_subscription = cx.observe_in(&player, window, |this, player, _, cx| {
             this.playback_sampled_at = Instant::now();
@@ -251,7 +250,9 @@ impl Desktop {
             preferences_scroll,
             playlist_detail_scroll,
             page_scroll,
-            mouse_scroll_animations,
+            mouse_scroll_animations: Vec::new(),
+            _mouse_scroll_animation_task: None,
+            mouse_scroll_animation_running: false,
             now_playing_lyrics_following: true,
             lyrics_scroll_interaction_active: false,
             lyrics_follow_check_revision: 0,
@@ -478,7 +479,7 @@ impl Desktop {
         }
 
         let delta_y = event.delta.pixel_delta(window.line_height()).y.as_f32();
-        if delta_y == 0.0 {
+        if !delta_y.is_finite() || delta_y == 0.0 {
             return false;
         }
 
@@ -496,10 +497,9 @@ impl Desktop {
         candidates.sort_by(|left, right| left.3.total_cmp(&right.3));
 
         for (region, handle, max_y, _) in candidates {
-            let offset_y = handle.offset().y.as_f32();
+            let offset_y = finite_scroll_value(handle.offset().y.as_f32());
             let current_target_y = self
                 .mouse_scroll_animations
-                .borrow()
                 .iter()
                 .find(|animation| animation.region == region)
                 .map_or(offset_y, |animation| animation.target_y);
@@ -509,8 +509,8 @@ impl Desktop {
             }
 
             let now = Instant::now();
-            let mut animations = self.mouse_scroll_animations.borrow_mut();
-            if let Some(animation) = animations
+            if let Some(animation) = self
+                .mouse_scroll_animations
                 .iter_mut()
                 .find(|animation| animation.region == region)
             {
@@ -519,7 +519,7 @@ impl Desktop {
                 animation.target_y = target_y;
                 animation.started_at = now;
             } else {
-                animations.push(MouseScrollAnimation {
+                self.mouse_scroll_animations.push(MouseScrollAnimation {
                     region,
                     handle,
                     from_y: offset_y,
@@ -527,12 +527,11 @@ impl Desktop {
                     started_at: now,
                 });
             }
-            drop(animations);
 
             if region == MouseScrollRegion::Lyrics {
                 self.handle_lyrics_scroll(cx);
             }
-            window.request_animation_frame();
+            self.start_mouse_scroll_animation(cx);
             return true;
         }
 
@@ -561,46 +560,69 @@ impl Desktop {
 
         if let Some(region) = region {
             self.mouse_scroll_animations
-                .borrow_mut()
                 .retain(|animation| animation.region != region);
         }
     }
 
     fn cancel_mouse_scroll_animations(&mut self) {
-        self.mouse_scroll_animations.borrow_mut().clear();
+        self.mouse_scroll_animations.clear();
+    }
+
+    fn start_mouse_scroll_animation(&mut self, cx: &mut Context<Self>) {
+        if self.mouse_scroll_animation_running {
+            return;
+        }
+
+        // 在 GPUI 任务中更新滚动状态，避免 canvas 绘制回调与鼠标事件回调
+        // 同时借用滚动动画容器而触发 RefCell 重入崩溃。
+        self.mouse_scroll_animation_running = true;
+        self._mouse_scroll_animation_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let keep_animating = this
+                    .update(cx, |this, cx| {
+                        let now = Instant::now();
+                        this.mouse_scroll_animations.retain_mut(|animation| {
+                            let max_y =
+                                finite_scroll_value(animation.handle.max_offset().y.as_f32())
+                                    .max(0.0);
+                            let target_y = mouse_scroll_target(animation.target_y, 0.0, max_y);
+                            let elapsed = now.saturating_duration_since(animation.started_at);
+                            let progress = (elapsed.as_secs_f32()
+                                / MOUSE_WHEEL_SCROLL_DURATION.as_secs_f32())
+                            .clamp(0.0, 1.0);
+                            let offset = animation.handle.offset();
+                            animation.handle.set_offset(point(
+                                px(finite_scroll_value(offset.x.as_f32())),
+                                px(mouse_scroll_offset(animation.from_y, target_y, progress)),
+                            ));
+                            progress < 1.0
+                        });
+
+                        if this.mouse_scroll_animations.is_empty() {
+                            this.mouse_scroll_animation_running = false;
+                            false
+                        } else {
+                            cx.notify();
+                            true
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_animating {
+                    break;
+                }
+            }
+        }));
     }
 
     fn mouse_scroll_controller(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let animations = self.mouse_scroll_animations.clone();
-        let reduce_motion = cx.reduce_motion();
         let desktop = cx.weak_entity();
         let regions = self.visible_mouse_scroll_regions();
 
         canvas(
-            move |_, window, _| {
-                let now = Instant::now();
-                let mut animations = animations.borrow_mut();
-                animations.retain_mut(|animation| {
-                    let max_y = animation.handle.max_offset().y.as_f32().max(0.0);
-                    let target_y = animation.target_y.clamp(-max_y, 0.0);
-                    let elapsed = now.saturating_duration_since(animation.started_at);
-                    let progress = if reduce_motion {
-                        1.0
-                    } else {
-                        (elapsed.as_secs_f32() / MOUSE_WHEEL_SCROLL_DURATION.as_secs_f32())
-                            .clamp(0.0, 1.0)
-                    };
-                    let offset = animation.handle.offset();
-                    animation.handle.set_offset(point(
-                        offset.x,
-                        px(mouse_scroll_offset(animation.from_y, target_y, progress)),
-                    ));
-                    progress < 1.0
-                });
-                if !animations.is_empty() {
-                    window.request_animation_frame();
-                }
-            },
+            |_, _, _| {},
             move |_, _, window, _| {
                 let desktop_for_scroll = desktop.clone();
                 let regions_for_scroll = regions.clone();
@@ -3417,13 +3439,22 @@ fn should_follow_lyrics(
 }
 
 fn mouse_scroll_target(current_target: f32, delta: f32, max_offset: f32) -> f32 {
-    (current_target + delta).clamp(-max_offset.max(0.0), 0.0)
+    let current_target = finite_scroll_value(current_target);
+    let delta = finite_scroll_value(delta);
+    let max_offset = finite_scroll_value(max_offset).max(0.0);
+    (current_target + delta).clamp(-max_offset, 0.0)
 }
 
 fn mouse_scroll_offset(from: f32, target: f32, progress: f32) -> f32 {
-    let progress = progress.clamp(0.0, 1.0);
+    let from = finite_scroll_value(from);
+    let target = finite_scroll_value(target);
+    let progress = finite_scroll_value(progress).clamp(0.0, 1.0);
     let eased_progress = 1.0 - (1.0 - progress).powi(3);
     from + (target - from) * eased_progress
+}
+
+fn finite_scroll_value(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
 }
 
 #[cfg(test)]
@@ -3503,5 +3534,12 @@ mod lyrics_follow_tests {
         assert_eq!(mouse_scroll_offset(0.0, -120.0, 0.0), 0.0);
         assert!(midpoint < 0.0 && midpoint > -120.0);
         assert_eq!(mouse_scroll_offset(0.0, -120.0, 1.0), -120.0);
+    }
+
+    #[test]
+    fn mouse_wheel_scroll_sanitizes_non_finite_values() {
+        assert_eq!(mouse_scroll_target(f32::NAN, -120.0, 200.0), -120.0);
+        assert_eq!(mouse_scroll_target(-40.0, f32::INFINITY, 200.0), -40.0);
+        assert!(mouse_scroll_offset(f32::NAN, -120.0, 0.5).is_finite());
     }
 }
