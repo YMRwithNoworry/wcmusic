@@ -71,6 +71,7 @@ pub(super) struct Button {
     height: Pixels,
     disabled: bool,
     on_click: Option<Click>,
+    on_aux_click: Option<Click>,
     menu: Option<ely_core::menus::Menu>,
 }
 
@@ -90,6 +91,7 @@ impl Button {
             height: px(32.),
             disabled: false,
             on_click: None,
+            on_aux_click: None,
             menu: None,
         }
     }
@@ -154,6 +156,14 @@ impl Button {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    pub(super) fn on_aux_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_aux_click = Some(Box::new(handler));
         self
     }
 
@@ -263,6 +273,9 @@ impl RenderOnce for Button {
                     .active(move |button| button.bg(style.active))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .when_some(self.on_click, |button, click| button.on_click(click))
+                    .when_some(self.on_aux_click, |button, click| {
+                        button.on_aux_click(click)
+                    })
             });
         button.style().refine(&self.style);
         if let Some(menu) = menu.filter(|_| !self.disabled) {

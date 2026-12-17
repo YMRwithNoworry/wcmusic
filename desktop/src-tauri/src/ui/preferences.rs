@@ -528,7 +528,7 @@ impl Desktop {
                 ),
                 setting_row(
                     "锁定鼠标穿透",
-                    Some("锁定时点击会落到下层窗口；拖动歌词窗口前请先解锁"),
+                    Some("右键播放器上的桌面歌词按钮可切换锁定；解锁后可拖动歌词窗口"),
                     Switch::new("lyrics-locked", lyrics.locked)
                         .name("锁定鼠标穿透")
                         .on_change(setting_switch_listener(cx, |this, enabled, window, cx| {

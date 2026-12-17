@@ -664,6 +664,12 @@ impl Desktop {
         self.sync_overlay(window, cx);
     }
 
+    pub(super) fn toggle_lyrics_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.lyrics.locked = !self.settings.lyrics.locked;
+        self.save(cx);
+        self.sync_overlay(window, cx);
+    }
+
     pub(super) fn persist_overlay_bounds(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -2803,9 +2809,18 @@ impl Desktop {
                             .ghost()
                             .small()
                             .icon(IconName::Captions)
-                            .tooltip("桌面歌词")
+                            .tooltip(if self.settings.lyrics.locked {
+                                "桌面歌词（右键解锁拖动）"
+                            } else {
+                                "桌面歌词（右键锁定位置）"
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.set_lyrics_enabled(!this.settings.lyrics_enabled, window, cx);
+                            }))
+                            .on_aux_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                if event.is_right_click() {
+                                    this.toggle_lyrics_lock(window, cx);
+                                }
                             })),
                     )
                     .child(
