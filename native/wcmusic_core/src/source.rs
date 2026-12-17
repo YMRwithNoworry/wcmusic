@@ -33,7 +33,9 @@ where
         .name("wcmusic-source".into())
         .stack_size(SCRIPT_THREAD_STACK)
         .spawn(task)
-        .map_err(|error| CoreError::SourceInitialization(format!("无法启动音源执行线程：{error}")))?;
+        .map_err(|error| {
+            CoreError::SourceInitialization(format!("无法启动音源执行线程：{error}"))
+        })?;
     match handle.join() {
         Ok(result) => result,
         Err(_) => Err(CoreError::SourceInitialization(
@@ -638,7 +640,9 @@ recurse(500000);
             .spawn(move || validate_source_script(&source, SourceEnvironment::Desktop))
             .expect("spawn failed");
         // 栈溢出必须变成可以上报的错误，而不是让进程消失。
-        let result = handle.join().expect("process survived, thread should not panic");
+        let result = handle
+            .join()
+            .expect("process survived, thread should not panic");
         assert!(result.is_err(), "deep recursion should not validate");
     }
 }

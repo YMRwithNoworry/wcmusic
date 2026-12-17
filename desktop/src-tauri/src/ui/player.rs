@@ -31,6 +31,7 @@ pub(super) struct Player {
 impl Player {
     pub(super) fn new(state: Arc<AppState>, cx: &mut Context<Self>) -> Self {
         let snapshot = state.with_playback(|player| player.snapshot());
+        let last_volume = state.settings().volume_before_mute;
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -49,7 +50,7 @@ impl Player {
             request_id: 0,
             lyrics_request_id: 0,
             completed: false,
-            last_volume: 1.,
+            last_volume,
             lines: Vec::new(),
             lyrics_error: None,
             lyrics_loading: false,

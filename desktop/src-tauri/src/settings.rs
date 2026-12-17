@@ -3,10 +3,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use wcmusic_core::{PlatformPlaylist, Track};
+use serde_json::{Map, Value};
+use wcmusic_core::{PlatformPlaylist, Playlist, Track};
 
 use crate::hotkey::HotKeyAction;
-use crate::lyrics::LyricsStyle;
+use crate::lyrics::{LyricsAlignment, LyricsStyle};
 
 /// 播放方式，与 Flutter 端 `PlaybackMode` 的四档语义保持一致。
 ///
@@ -203,6 +204,8 @@ impl SavedTrack {
 #[serde(default)]
 pub struct AppSettings {
     pub quality_index: usize,
+    pub volume: f32,
+    pub volume_before_mute: f32,
     /// 播放时并发尝试所有音源，选择最高音质的首个可用结果。
     pub aggregate_sources: bool,
     pub dark_theme: bool,
@@ -216,6 +219,9 @@ pub struct AppSettings {
     pub use_network_proxy: bool,
     /// 收藏的平台歌单（此刻页的「平台热门歌单」）。
     pub saved_playlists: Vec<SavedPlaylist>,
+    /// Imported local playlists, including playlists restored from LX Music backups.
+    #[serde(default)]
+    pub imported_playlists: Vec<Playlist>,
     /// 收藏到「爱听的」各文件夹的歌曲。
     /// `#[serde(default)]`（叠加结构体上的同名属性）保证旧 settings.json
     /// 没有这个字段时仍能加载，加载后对应一个空列表。
@@ -231,6 +237,8 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             quality_index: 2,
+            volume: 1.0,
+            volume_before_mute: 1.0,
             aggregate_sources: false,
             dark_theme: false,
             spatial_audio_enabled: false,
@@ -240,6 +248,7 @@ impl Default for AppSettings {
             hotkeys: HotKeySettings::default(),
             use_network_proxy: false,
             saved_playlists: Vec::new(),
+            imported_playlists: Vec::new(),
             saved_tracks: Vec::new(),
             playback_mode: PlaybackMode::default(),
         }
@@ -260,6 +269,8 @@ impl AppSettings {
         // A corrupted or future file should never make selectors go out of
         // bounds or render unreadable lyrics.
         settings.quality_index = settings.quality_index.min(2);
+        settings.volume = finite_setting(settings.volume, 0.0, 1.0, 1.0);
+        settings.volume_before_mute = finite_setting(settings.volume_before_mute, 0.0, 1.0, 1.0);
         settings.lyrics.clamp();
         // 旧版默认字体是「Microsoft YaHei UI」，上一版改为 MiSans；
         // 只迁移仍停留在这两个默认值的配置，用户选择的其他字体保持不变。
@@ -283,6 +294,132 @@ impl AppSettings {
         Some(settings)
     }
 
+    /// Merge the LX Music preferences that have matching controls in WCMusic.
+    pub fn merge_lx_music_settings(&mut self, imported: &Map<String, Value>) -> usize {
+        let mut imported_count = 0;
+
+        if let Some(quality) = imported
+            .get("player.playQuality")
+            .and_then(Value::as_str)
+            .and_then(lx_quality_index)
+        {
+            self.quality_index = quality;
+            imported_count += 1;
+        }
+        if let Some(mode) = imported
+            .get("player.togglePlayMethod")
+            .and_then(Value::as_str)
+            .and_then(lx_playback_mode)
+        {
+            self.playback_mode = mode;
+            imported_count += 1;
+        }
+        if let Some(volume) = imported
+            .get("player.volume")
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+        {
+            self.volume = (volume as f32).clamp(0.0, 1.0);
+            if self.volume > 0.0 {
+                self.volume_before_mute = self.volume;
+            }
+            imported_count += 1;
+        }
+        if let Some(muted) = imported.get("player.isMute").and_then(Value::as_bool) {
+            if muted {
+                if self.volume > 0.0 {
+                    self.volume_before_mute = self.volume;
+                }
+                self.volume = 0.0;
+            } else if self.volume == 0.0 {
+                self.volume = self.volume_before_mute;
+            }
+            imported_count += 1;
+        }
+        if let Some(enabled) = imported
+            .get("network.proxy.enable")
+            .and_then(Value::as_bool)
+        {
+            self.use_network_proxy = enabled;
+            imported_count += 1;
+        }
+        if let (Some(theme_id), Some(dark_theme_id)) = (
+            imported.get("theme.id").and_then(Value::as_str),
+            imported.get("theme.darkId").and_then(Value::as_str),
+        ) {
+            self.dark_theme = theme_id == dark_theme_id;
+            imported_count += 1;
+        }
+
+        imported_count += set_bool(imported, "desktopLyric.enable", &mut self.lyrics_enabled);
+        imported_count += set_bool(imported, "desktopLyric.isLock", &mut self.lyrics.locked);
+        imported_count += set_bool(
+            imported,
+            "desktopLyric.isAlwaysOnTop",
+            &mut self.lyrics.always_on_top,
+        );
+        imported_count += set_bool(
+            imported,
+            "desktopLyric.pauseHide",
+            &mut self.lyrics.hide_when_paused,
+        );
+        imported_count += set_bool(
+            imported,
+            "player.isShowLyricTranslation",
+            &mut self.lyrics.show_translation,
+        );
+        imported_count += set_number(
+            imported,
+            "desktopLyric.width",
+            &mut self.lyrics.window_width,
+        );
+        imported_count += set_number(
+            imported,
+            "desktopLyric.height",
+            &mut self.lyrics.window_height,
+        );
+        imported_count +=
+            set_optional_number(imported, "desktopLyric.x", &mut self.lyrics.window_x);
+        imported_count +=
+            set_optional_number(imported, "desktopLyric.y", &mut self.lyrics.window_y);
+        imported_count += set_string(
+            imported,
+            "desktopLyric.style.font",
+            &mut self.lyrics.font_family,
+        );
+        imported_count += set_number(
+            imported,
+            "desktopLyric.style.fontSize",
+            &mut self.lyrics.font_size,
+        );
+        imported_count += set_number(
+            imported,
+            "desktopLyric.style.opacity",
+            &mut self.lyrics.opacity,
+        );
+        imported_count += set_alignment(
+            imported,
+            "desktopLyric.style.align",
+            &mut self.lyrics.alignment,
+        );
+        imported_count += set_color(
+            imported,
+            "desktopLyric.style.lyricUnplayColor",
+            &mut self.lyrics.text_color,
+            &mut self.lyrics.text_alpha,
+        );
+        imported_count += set_color(
+            imported,
+            "desktopLyric.style.lyricPlayedColor",
+            &mut self.lyrics.highlight_color,
+            &mut self.lyrics.highlight_alpha,
+        );
+
+        self.quality_index = self.quality_index.min(2);
+        self.lyrics.clamp();
+        imported_count
+    }
+
     pub fn save(&self) -> Result<(), String> {
         let path = Self::path().ok_or_else(|| "找不到本机设置目录".to_owned())?;
         self.save_to(&path)
@@ -299,6 +436,151 @@ impl AppSettings {
 
     fn path() -> Option<PathBuf> {
         config_dir().map(|dir| dir.join("wcmusic").join("settings.json"))
+    }
+}
+
+fn lx_quality_index(value: &str) -> Option<usize> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "128k" | "low" | "standard" | "standard128k" => Some(0),
+        "320k" | "high" | "hq" => Some(1),
+        "flac" | "flac24bit" | "ape" | "lossless" => Some(2),
+        _ => None,
+    }
+}
+
+fn lx_playback_mode(value: &str) -> Option<PlaybackMode> {
+    match value
+        .trim()
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .as_str()
+    {
+        "order" | "sequence" | "listorder" => Some(PlaybackMode::Sequence),
+        "loop" | "listloop" | "repeat" => Some(PlaybackMode::ListLoop),
+        "random" | "shuffle" => Some(PlaybackMode::Shuffle),
+        "single" | "singleloop" | "one" => Some(PlaybackMode::SingleLoop),
+        _ => None,
+    }
+}
+
+fn set_bool(values: &Map<String, Value>, key: &str, target: &mut bool) -> usize {
+    let Some(value) = values.get(key).and_then(Value::as_bool) else {
+        return 0;
+    };
+    *target = value;
+    1
+}
+
+fn set_number(values: &Map<String, Value>, key: &str, target: &mut f32) -> usize {
+    let Some(value) = values
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+    else {
+        return 0;
+    };
+    *target = value as f32;
+    1
+}
+
+fn set_optional_number(values: &Map<String, Value>, key: &str, target: &mut Option<f32>) -> usize {
+    let Some(value) = values
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+    else {
+        return 0;
+    };
+    *target = Some(value as f32);
+    1
+}
+
+fn set_string(values: &Map<String, Value>, key: &str, target: &mut String) -> usize {
+    let Some(value) = values
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return 0;
+    };
+    *target = value.to_owned();
+    1
+}
+
+fn set_alignment(values: &Map<String, Value>, key: &str, target: &mut LyricsAlignment) -> usize {
+    let Some(value) = values.get(key).and_then(Value::as_str) else {
+        return 0;
+    };
+    let Some(alignment) = (match value.trim().to_ascii_lowercase().as_str() {
+        "left" => Some(LyricsAlignment::Left),
+        "right" => Some(LyricsAlignment::Right),
+        "center" | "centre" => Some(LyricsAlignment::Center),
+        _ => None,
+    }) else {
+        return 0;
+    };
+    *target = alignment;
+    1
+}
+
+fn set_color(
+    values: &Map<String, Value>,
+    key: &str,
+    target_color: &mut u32,
+    target_alpha: &mut f32,
+) -> usize {
+    let Some(color) = values
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(parse_lx_color)
+    else {
+        return 0;
+    };
+    *target_color = color.0;
+    *target_alpha = color.1;
+    1
+}
+
+fn parse_lx_color(value: &str) -> Option<(u32, f32)> {
+    let value = value.trim();
+    if let Some(hex) = value.strip_prefix('#') {
+        if hex.len() == 6 {
+            return Some((u32::from_str_radix(hex, 16).ok()?, 1.0));
+        }
+        return None;
+    }
+
+    let value = value.to_ascii_lowercase();
+    let body = value
+        .strip_prefix("rgba(")
+        .or_else(|| value.strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let channels = body.split(',').map(str::trim).collect::<Vec<_>>();
+    if !(3..=4).contains(&channels.len()) {
+        return None;
+    }
+    let red = channels[0].parse::<u8>().ok()?;
+    let green = channels[1].parse::<u8>().ok()?;
+    let blue = channels[2].parse::<u8>().ok()?;
+    let alpha = channels
+        .get(3)
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|value| value.is_finite())
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0);
+    Some((
+        (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue),
+        alpha,
+    ))
+}
+
+fn finite_setting(value: f32, min: f32, max: f32, default: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        default
     }
 }
 
@@ -386,6 +668,8 @@ mod tests {
         let path = temp_path("round-trip");
         let mut settings = AppSettings {
             quality_index: 1,
+            volume: 0.58,
+            volume_before_mute: 0.58,
             aggregate_sources: true,
             dark_theme: true,
             lyrics_enabled: true,
@@ -458,6 +742,90 @@ mod tests {
 
         assert!(loaded.dark_theme);
         assert!(loaded.saved_playlists.is_empty());
+        assert!(loaded.imported_playlists.is_empty());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn imports_supported_lx_music_preferences() {
+        let mut settings = AppSettings::default();
+        let imported = serde_json::json!({
+            "player.playQuality": "flac24bit",
+            "player.togglePlayMethod": "random",
+            "player.volume": 0.58,
+            "player.isMute": false,
+            "network.proxy.enable": true,
+            "theme.id": "black",
+            "theme.darkId": "black",
+            "desktopLyric.enable": true,
+            "desktopLyric.isLock": false,
+            "desktopLyric.isAlwaysOnTop": true,
+            "desktopLyric.pauseHide": true,
+            "desktopLyric.width": 450,
+            "desktopLyric.height": 300,
+            "desktopLyric.x": 1470,
+            "desktopLyric.y": 732,
+            "desktopLyric.style.font": "MiSans",
+            "desktopLyric.style.fontSize": 20,
+            "desktopLyric.style.align": "right",
+            "desktopLyric.style.opacity": 0.8,
+            "desktopLyric.style.lyricUnplayColor": "rgba(255, 255, 255, 1)",
+            "desktopLyric.style.lyricPlayedColor": "rgba(7, 197, 86, 1)"
+        });
+
+        let imported_count = settings.merge_lx_music_settings(imported.as_object().unwrap());
+
+        assert_eq!(imported_count, 20);
+        assert_eq!(settings.quality_index, 2);
+        assert_eq!(settings.playback_mode, PlaybackMode::Shuffle);
+        assert!((settings.volume - 0.58).abs() < 0.001);
+        assert!((settings.volume_before_mute - 0.58).abs() < 0.001);
+        assert!(settings.use_network_proxy);
+        assert!(settings.dark_theme);
+        assert!(settings.lyrics_enabled);
+        assert!(!settings.lyrics.locked);
+        assert!(settings.lyrics.always_on_top);
+        assert!(settings.lyrics.hide_when_paused);
+        assert_eq!(settings.lyrics.window_x, Some(1470.0));
+        assert_eq!(settings.lyrics.window_y, Some(732.0));
+        assert_eq!(settings.lyrics.window_width, 450.0);
+        assert_eq!(settings.lyrics.window_height, 300.0);
+        assert_eq!(settings.lyrics.font_family, "MiSans");
+        assert_eq!(settings.lyrics.font_size, 20.0);
+        assert_eq!(settings.lyrics.alignment, LyricsAlignment::Right);
+        assert_eq!(settings.lyrics.text_color, 0xFFFFFF);
+        assert_eq!(settings.lyrics.highlight_color, 0x07C556);
+    }
+
+    #[test]
+    fn imports_lx_music_quality_and_playback_mode_variants() {
+        for (value, expected) in [("128k", 0), ("320k", 1), ("flac", 2), ("flac24bit", 2)] {
+            assert_eq!(lx_quality_index(value), Some(expected));
+        }
+        assert_eq!(lx_playback_mode("order"), Some(PlaybackMode::Sequence));
+        assert_eq!(lx_playback_mode("listLoop"), Some(PlaybackMode::ListLoop));
+        assert_eq!(lx_playback_mode("random"), Some(PlaybackMode::Shuffle));
+        assert_eq!(
+            lx_playback_mode("singleLoop"),
+            Some(PlaybackMode::SingleLoop)
+        );
+    }
+
+    #[test]
+    fn round_trips_imported_playlists_in_settings() {
+        let path = temp_path("imported-playlists");
+        let mut settings = AppSettings::default();
+        settings.imported_playlists.push(wcmusic_core::Playlist {
+            id: "lxmusic-test".to_owned(),
+            name: "洛雪歌单".to_owned(),
+            description: "从洛雪音乐备份导入".to_owned(),
+            tracks: vec![sample_track()],
+        });
+        settings.save_to(&path).unwrap();
+
+        let loaded = AppSettings::load_from(Some(&path)).unwrap();
+
+        assert_eq!(loaded.imported_playlists, settings.imported_playlists);
         let _ = fs::remove_file(path);
     }
 

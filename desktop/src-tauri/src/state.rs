@@ -21,7 +21,7 @@ impl AppState {
     pub fn load() -> Self {
         let settings = AppSettings::load();
         let playback = Playback::new(
-            1.0,
+            settings.volume,
             settings.spatial_audio_enabled,
             settings.spatial_audio_strength,
         );

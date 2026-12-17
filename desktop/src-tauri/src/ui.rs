@@ -11,11 +11,13 @@ use ely_core::{
     menus::{ContextMenu, Menu, MenuItem},
     primitives::{FocusScope, Icon, IconName},
     shell::{WindowControls, drag_region},
-    theme::{ActiveTheme as _, ControlSize, IconSize},
+    theme::{ActiveTheme as _, ControlSize, IconSize, Mode},
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use wcmusic_core::{OnlineSearchChannel, PlatformPlaylist, PlatformRanking, Track};
+use wcmusic_core::{
+    OnlineSearchChannel, PlatformPlaylist, PlatformRanking, Track, parse_lx_music_backup,
+};
 
 use crate::lyrics::LyricLine;
 use crate::settings::{AppSettings, PlaybackMode, SavedPlaylist, SavedTrack};
@@ -158,6 +160,8 @@ pub(super) struct Desktop {
     overlay: Option<Overlay>,
     _input_subscription: Subscription,
     _activation_subscription: Subscription,
+    lx_importing: bool,
+    _lx_import_task: Option<Task<()>>,
     query_revision: u64,
 }
 
@@ -291,6 +295,8 @@ impl Desktop {
             overlay_revision: 0,
             _input_subscription: input_subscription,
             _activation_subscription: activation_subscription,
+            lx_importing: false,
+            _lx_import_task: None,
             query_revision: 0,
         };
         app.refresh_sources(cx);
@@ -305,6 +311,56 @@ impl Desktop {
             .update_settings(|settings| *settings = self.settings.clone());
         self.platform.apply_hotkeys();
         cx.notify();
+    }
+
+    fn set_player_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
+        let volume = volume.clamp(0.0, 1.0);
+        if volume > 0.0 {
+            self.settings.volume_before_mute = volume;
+        } else if self.settings.volume > 0.0 {
+            self.settings.volume_before_mute = self.settings.volume;
+        }
+        self.settings.volume = volume;
+        self.player
+            .update(cx, |player, cx| player.set_volume(volume, cx));
+        let volume_before_mute = self.settings.volume_before_mute;
+        self.settings = self.state.update_settings(|settings| {
+            settings.volume = volume;
+            settings.volume_before_mute = volume_before_mute;
+        });
+        cx.notify();
+    }
+
+    fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        self.player.update(cx, |player, cx| player.mute(cx));
+        self.settings.volume = self.player.read(cx).snapshot.volume;
+        let volume = self.settings.volume;
+        let volume_before_mute = self.settings.volume_before_mute;
+        self.settings = self.state.update_settings(|settings| {
+            settings.volume = volume;
+            settings.volume_before_mute = volume_before_mute;
+        });
+        cx.notify();
+    }
+
+    fn apply_imported_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        apply_brand_theme(
+            if self.settings.dark_theme {
+                Mode::Dark
+            } else {
+                Mode::Light
+            },
+            cx,
+        );
+        let volume = self.settings.volume;
+        let spatial_audio_enabled = self.settings.spatial_audio_enabled;
+        let spatial_audio_strength = self.settings.spatial_audio_strength;
+        self.player.update(cx, |player, cx| {
+            player.set_volume(volume, cx);
+            player.set_spatial(spatial_audio_enabled, spatial_audio_strength);
+        });
+        self.save(cx);
+        self.sync_overlay(window, cx);
     }
 
     fn begin_lyrics_scroll_interaction(&mut self, cx: &mut Context<Self>) {
@@ -1154,6 +1210,81 @@ impl Desktop {
         cx.notify();
     }
 
+    fn import_lx_music_backup(&mut self, cx: &mut Context<Self>) {
+        if self.lx_importing {
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择洛雪音乐备份文件".into()),
+        });
+        self.lx_importing = true;
+        self.status = None;
+        self._lx_import_task = Some(cx.spawn(async move |this, cx| {
+            let result = match receiver.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => cx
+                        .background_spawn(async move {
+                            let bytes = std::fs::read(&path)
+                                .map_err(|error| format!("读取备份文件失败：{error}"))?;
+                            parse_lx_music_backup(&bytes).map_err(|error| error.to_string())
+                        })
+                        .await
+                        .map(Some),
+                    None => Ok(None),
+                },
+                Ok(Ok(None)) => Ok(None),
+                Ok(Err(error)) => Err(format!("无法打开文件：{error}")),
+                Err(_) => Err("无法打开文件选择器".into()),
+            };
+
+            if let Ok(main_window) = this.update(cx, |this, _| this.main_window()) {
+                if let Some(window_handle) = main_window.downcast::<Desktop>() {
+                    let _ = window_handle.update(cx, |this, window, cx| {
+                        this._lx_import_task.take();
+                        this.lx_importing = false;
+                        match result {
+                            Ok(Some(backup)) => {
+                                let settings_count =
+                                    this.settings.merge_lx_music_settings(&backup.settings);
+                                let playlist_count = backup.playlists.len();
+                                let track_count = backup
+                                    .playlists
+                                    .iter()
+                                    .map(|playlist| playlist.tracks.len())
+                                    .sum::<usize>();
+                                for playlist in backup.playlists {
+                                    match this
+                                        .settings
+                                        .imported_playlists
+                                        .iter_mut()
+                                        .find(|current| current.id == playlist.id)
+                                    {
+                                        Some(current) => *current = playlist,
+                                        None => this.settings.imported_playlists.push(playlist),
+                                    }
+                                }
+                                this.apply_imported_settings(window, cx);
+                                this.status = Some(format!(
+                                    "已导入 {settings_count} 项设置、{playlist_count} 个歌单，共 {track_count} 首歌曲"
+                                ));
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                this.lx_importing = false;
+                                this.status = Some(format!("导入洛雪备份失败：{error}"));
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+            }
+        }));
+        cx.notify();
+    }
+
     fn select_source(&mut self, id: SourceId, cx: &mut Context<Self>) {
         let result = self.state.with_sources(|sources| sources.select(id));
         match result {
@@ -1708,13 +1839,24 @@ impl Desktop {
 
     fn render_favorites(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = &self.favorite_folder;
-        let tracks: Vec<_> = self
+        let imported_playlist = self
             .settings
-            .saved_tracks
+            .imported_playlists
             .iter()
-            .filter(|saved| &saved.folder == selected)
-            .map(|saved| saved.track.clone())
-            .collect();
+            .find(|playlist| imported_playlist_folder(&playlist.id) == *selected);
+        let selected_label = imported_playlist
+            .map(|playlist| playlist.name.clone())
+            .unwrap_or_else(|| selected.clone());
+        let tracks = imported_playlist
+            .map(|playlist| playlist.tracks.clone())
+            .unwrap_or_else(|| {
+                self.settings
+                    .saved_tracks
+                    .iter()
+                    .filter(|saved| &saved.folder == selected)
+                    .map(|saved| saved.track.clone())
+                    .collect()
+            });
         h_flex()
             .flex_1()
             .min_h_0()
@@ -1750,7 +1892,50 @@ impl Desktop {
                                 this.favorite_folder = folder.clone();
                                 cx.notify();
                             }))
-                    })),
+                    }))
+                    .when(!self.settings.imported_playlists.is_empty(), |view| {
+                        view.child(
+                            div()
+                                .px_2()
+                                .pt_3()
+                                .pb_1()
+                                .text_sm()
+                                .text_color(cx.theme().colors.fg_muted)
+                                .child("洛雪导入歌单"),
+                        )
+                        .children(
+                            self.settings.imported_playlists.iter().map(|playlist| {
+                                let folder = imported_playlist_folder(&playlist.id);
+                                let active = selected == &folder;
+                                Button::new(format!("imported-playlist-{}", playlist.id))
+                                    .ghost()
+                                    .large()
+                                    .flex_shrink_0()
+                                    .text_size(px(16.))
+                                    .w_full()
+                                    .justify_start()
+                                    .icon(IconName::List)
+                                    .child(div().flex_1().min_w_0().truncate().child(format!(
+                                        "{} · {} 首",
+                                        playlist.name,
+                                        playlist.tracks.len()
+                                    )))
+                                    .when(active, |button| {
+                                        button.custom(
+                                            ButtonStyle::new(cx)
+                                                .color(cx.theme().colors.selection)
+                                                .foreground(cx.theme().colors.accent)
+                                                .hover(cx.theme().colors.selection)
+                                                .active(cx.theme().colors.selection),
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.favorite_folder = folder.clone();
+                                        cx.notify();
+                                    }))
+                            }),
+                        )
+                    }),
             )
             .child(
                 v_flex()
@@ -1767,7 +1952,7 @@ impl Desktop {
                                 div()
                                     .text_base()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(selected.clone()),
+                                    .child(selected_label.clone()),
                             )
                             .when(!tracks.is_empty(), |view| {
                                 view.child(
@@ -1777,15 +1962,23 @@ impl Desktop {
                                         .icon(IconName::Play)
                                         .label("播放全部")
                                         .on_click(cx.listener(|this, _, _, cx| {
+                                            let folder = this.favorite_folder.clone();
                                             let tracks = this
                                                 .settings
-                                                .saved_tracks
+                                                .imported_playlists
                                                 .iter()
-                                                .filter(|saved| {
-                                                    saved.folder == this.favorite_folder
+                                                .find(|playlist| {
+                                                    imported_playlist_folder(&playlist.id) == folder
                                                 })
-                                                .map(|saved| saved.track.clone())
-                                                .collect::<Vec<_>>();
+                                                .map(|playlist| playlist.tracks.clone())
+                                                .unwrap_or_else(|| {
+                                                    this.settings
+                                                        .saved_tracks
+                                                        .iter()
+                                                        .filter(|saved| saved.folder == folder)
+                                                        .map(|saved| saved.track.clone())
+                                                        .collect::<Vec<_>>()
+                                                });
                                             this.play_tracks(tracks.into(), 0, cx);
                                         })),
                                 )
@@ -2603,22 +2796,20 @@ impl Desktop {
                 })
                 .on_click(move |_, cx| {
                     let _ = mute.update(cx, |this, cx| {
-                        this.player.update(cx, |player, cx| player.mute(cx));
+                        this.toggle_mute(cx);
                     });
                 }),
             )
             .item(MenuItem::new("音量降低").on_click(move |_, cx| {
                 let _ = lower.update(cx, |this, cx| {
-                    this.player.update(cx, |player, cx| {
-                        player.set_volume(player.snapshot.volume - 0.05, cx);
-                    });
+                    let volume = this.player.read(cx).snapshot.volume - 0.05;
+                    this.set_player_volume(volume, cx);
                 });
             }))
             .item(MenuItem::new("音量提高").on_click(move |_, cx| {
                 let _ = raise.update(cx, |this, cx| {
-                    this.player.update(cx, |player, cx| {
-                        player.set_volume(player.snapshot.volume + 0.05, cx);
-                    });
+                    let volume = this.player.read(cx).snapshot.volume + 0.05;
+                    this.set_player_volume(volume, cx);
                 });
             }))
             .item(
@@ -2836,10 +3027,10 @@ impl Desktop {
                                 .range(0.0, 100.0)
                                 .step(1.0)
                                 .on_change({
-                                    let player = self.player.clone();
+                                    let desktop = cx.weak_entity();
                                     move |value, _, cx| {
-                                        player.update(cx, |player, cx| {
-                                            player.set_volume(value as f32 / 100.0, cx)
+                                        let _ = desktop.update(cx, |this, cx| {
+                                            this.set_player_volume(value as f32 / 100.0, cx);
                                         });
                                     }
                                 }),
@@ -3078,6 +3269,10 @@ fn format_count(count: u64) -> String {
     } else {
         format!("{count}次播放")
     }
+}
+
+fn imported_playlist_folder(playlist_id: &str) -> String {
+    format!("lxmusic-folder:{playlist_id}")
 }
 
 fn playlist_artwork_key(playlist: &PlatformPlaylist) -> String {

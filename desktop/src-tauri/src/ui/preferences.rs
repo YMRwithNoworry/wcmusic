@@ -803,6 +803,29 @@ impl Desktop {
             cx,
         );
 
+        let lx_import = setting_section(
+            "数据导入",
+            Some("读取洛雪音乐 .lxmc 备份中的歌单与可对应的播放、歌词和外观设置"),
+            vec![setting_row(
+                "洛雪音乐备份",
+                None,
+                Button::new(
+                    "import-lx-music-backup",
+                    if self.lx_importing {
+                        "正在导入…"
+                    } else {
+                        "选择 .lxmc 文件…"
+                    },
+                )
+                .variant(ButtonVariant::Outline)
+                .size(ControlSize::Sm)
+                .disabled(self.lx_importing)
+                .on_click(cx.listener(|this, _, _, cx| this.import_lx_music_backup(cx))),
+                cx,
+            )],
+            cx,
+        );
+
         let mut update_control = h_flex().gap_3().child(
             Button::new(
                 "check-updates",
@@ -899,6 +922,7 @@ impl Desktop {
                             .child(lyrics_appearance)
                             .child(hotkeys)
                             .child(network)
+                            .child(lx_import)
                             .child(about),
                     ),
             )

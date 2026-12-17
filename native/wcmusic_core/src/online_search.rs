@@ -253,19 +253,21 @@ pub fn load_rankings_with_proxy(
 ) -> Result<Vec<PlatformRanking>, OnlineSearchError> {
     // 三个平台的榜单目录互不依赖，串行拉等于把三段网络延迟相加；并行之后总耗时
     // 约等于最慢的那一个。酷我的目录是本地常量，不占网络。
-    let results: Vec<(OnlineSearchChannel, Result<Vec<PlatformRanking>, OnlineSearchError>)> =
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = OnlineSearchChannel::ALL
-                .into_iter()
-                .map(|channel| {
-                    scope.spawn(move || (channel, load_channel_rankings(channel, use_proxy)))
-                })
-                .collect();
-            handles
-                .into_iter()
-                .filter_map(|handle| handle.join().ok())
-                .collect()
-        });
+    let results: Vec<(
+        OnlineSearchChannel,
+        Result<Vec<PlatformRanking>, OnlineSearchError>,
+    )> = std::thread::scope(|scope| {
+        let handles: Vec<_> = OnlineSearchChannel::ALL
+            .into_iter()
+            .map(|channel| {
+                scope.spawn(move || (channel, load_channel_rankings(channel, use_proxy)))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    });
 
     let mut rankings = Vec::new();
     let mut failures = Vec::new();
@@ -407,7 +409,10 @@ pub fn load_playlists_page_with_proxy(
     let page = page.clamp(1, 5);
     let offset = (page - 1) * PLAYLIST_LIMIT;
     let refreshed_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis().to_string();
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .to_string();
     match channel {
         OnlineSearchChannel::Netease => {
             let value = request_json(
@@ -457,7 +462,11 @@ pub fn load_playlists_page_with_proxy(
         OnlineSearchChannel::Kugou => {
             let value = request_json(
                 "http://m.kugou.com/plist/index",
-                &[("json", "true".to_owned()), ("page", page.to_string()), ("_", refreshed_at)],
+                &[
+                    ("json", "true".to_owned()),
+                    ("page", page.to_string()),
+                    ("_", refreshed_at),
+                ],
                 "http://m.kugou.com/",
                 use_proxy,
                 false,
@@ -628,7 +637,6 @@ pub fn fetch_kuwo_track_cover_with_proxy(
     )?;
     Ok(kuwo_artwork(text(value.pointer("/data/songinfo/pic"))))
 }
-
 
 fn load_channel_rankings(
     channel: OnlineSearchChannel,
@@ -925,11 +933,13 @@ fn load_kuwo_json(
 ) -> Result<Value, OnlineSearchError> {
     match load_kuwo_json_once(endpoint, params, use_proxy) {
         Ok(value) => Ok(value),
-        Err(proxy_error) if use_proxy => load_kuwo_json_once(endpoint, params, false).map_err(|direct_error| {
-            OnlineSearchError::Network(format!(
-                "代理请求失败: {proxy_error}; 直连失败: {direct_error}"
-            ))
-        }),
+        Err(proxy_error) if use_proxy => {
+            load_kuwo_json_once(endpoint, params, false).map_err(|direct_error| {
+                OnlineSearchError::Network(format!(
+                    "代理请求失败: {proxy_error}; 直连失败: {direct_error}"
+                ))
+            })
+        }
         Err(error) => Err(error),
     }
 }
@@ -1011,7 +1021,12 @@ fn kuwo_secret_with_nonce(cookie_name: &str, cookie_value: &str, nonce: u64) -> 
         .map(|character| (character as u32).to_string())
         .collect();
     let characters: Vec<char> = digits.chars().collect();
-    let pick = |index: usize| characters.get(index).map(char::to_string).unwrap_or_default();
+    let pick = |index: usize| {
+        characters
+            .get(index)
+            .map(char::to_string)
+            .unwrap_or_default()
+    };
     let offset = characters.len() / 5;
     let r: f64 = format!(
         "{}{}{}{}{}",

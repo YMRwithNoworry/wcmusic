@@ -8,6 +8,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 md-5 = "0.10"
+flate2 = "1"
 encoding_rs = "0.8.35"
 json5 = "0.4.1"
 parking_lot = "0.12.5"
