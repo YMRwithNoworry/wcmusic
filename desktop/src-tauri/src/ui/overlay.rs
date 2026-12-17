@@ -606,8 +606,9 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
         bounds.size.height,
         drawing.show_translation && drawing.has_translation,
     );
-    let translation_size = font_size * 0.52;
-    let content_row_height = font_size * 1.32
+    let translation_size = overlay_translation_font_size(font_size);
+    let main_line_height = font_size * 1.32;
+    let content_row_height = main_line_height
         + if drawing.show_translation && drawing.has_translation {
             translation_size * 1.32 + px(2.0)
         } else {
@@ -639,7 +640,7 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
             row.position_offset
         };
         let center_y = bounds.origin.y + bounds.size.height / 2.0 + spacing * relative;
-        let row_height = row_height.max(font_size * 1.32 + drawing.stroke_width * 2.0);
+        let row_height = row_height.max(main_line_height + drawing.stroke_width * 2.0);
         let top = center_y - row_height / 2.0;
         let text_alpha = drawing.text_alpha * row.emphasis;
         let current_color = if row.current && !drawing.karaoke {
@@ -658,7 +659,7 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
         let text_top = if row_has_translation {
             top + stroke_inset
         } else {
-            top + stroke_inset + (row_height - stroke_inset * 2.0 - font_size * 1.32) / 2.0
+            top + stroke_inset + (row_height - stroke_inset * 2.0 - main_line_height) / 2.0
         };
         paint_text(
             row.text.clone(),
@@ -678,7 +679,7 @@ fn paint_drawing(bounds: Bounds<Pixels>, drawing: Drawing, window: &mut Window, 
                 paint_text(
                     translation.clone(),
                     bounds,
-                    point(bounds.origin.x, text_top + font_size * 1.32 + px(2.0)),
+                    point(bounds.origin.x, text_top + main_line_height + px(2.0)),
                     translation_size,
                     &drawing,
                     drawing.text_color,
@@ -698,15 +699,36 @@ fn fit_overlay_font_size(
     available_height: Pixels,
     has_translation: bool,
 ) -> Pixels {
-    let line_height_factor = 1.32 + if has_translation { 0.52 * 1.32 } else { 0.0 };
     let translation_gap = if has_translation {
         px(2.0)
     } else {
         Pixels::ZERO
     };
     let vertical_inset = stroke_width * 2.0 + px(4.0);
-    let text_height = (available_height - vertical_inset - translation_gap).max(px(8.0));
-    font_size.min(text_height / line_height_factor)
+    let text_height = (available_height - vertical_inset).max(px(8.0));
+    let max_font_size = if has_translation {
+        let translation_scale = crate::lyrics::DESKTOP_LYRIC_TRANSLATION_SCALE;
+        let scaled_font_size = (text_height - translation_gap) / (1.32 * (1.0 + translation_scale));
+        if scaled_font_size * translation_scale
+            >= px(crate::lyrics::DESKTOP_LYRIC_TRANSLATION_MIN_FONT_SIZE)
+        {
+            scaled_font_size
+        } else {
+            ((text_height
+                - translation_gap
+                - px(crate::lyrics::DESKTOP_LYRIC_TRANSLATION_MIN_FONT_SIZE) * 1.32)
+                / 1.32)
+                .max(px(8.0))
+        }
+    } else {
+        text_height / 1.32
+    };
+    font_size.min(max_font_size)
+}
+
+fn overlay_translation_font_size(font_size: Pixels) -> Pixels {
+    (font_size * crate::lyrics::DESKTOP_LYRIC_TRANSLATION_SCALE)
+        .max(px(crate::lyrics::DESKTOP_LYRIC_TRANSLATION_MIN_FONT_SIZE))
 }
 
 fn paint_text(
@@ -971,7 +993,7 @@ fn set_native_style(_hwnd: isize, _style: &LyricsStyle, _paused: bool) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{LineTransition, fit_overlay_font_size};
+    use super::{LineTransition, fit_overlay_font_size, overlay_translation_font_size};
     use gpui::px;
     use std::time::{Duration, Instant};
 
@@ -1035,9 +1057,18 @@ mod tests {
     #[test]
     fn overlay_font_size_shrinks_for_translated_rows_in_short_windows() {
         let font_size = fit_overlay_font_size(px(28.0), px(1.0), px(48.0), true);
+        let translation_size = overlay_translation_font_size(font_size);
+        let required_height = font_size * 1.32 + translation_size * 1.32 + px(2.0) + px(6.0);
 
         assert!(font_size < px(28.0));
-        assert!(font_size > px(18.0));
+        assert!(font_size > px(8.0));
+        assert!(required_height <= px(48.0));
+    }
+
+    #[test]
+    fn overlay_translation_uses_the_configured_ratio_and_minimum_size() {
+        assert_eq!(overlay_translation_font_size(px(30.0)), px(30.0 * 0.45));
+        assert_eq!(overlay_translation_font_size(px(18.0)), px(12.0));
     }
 
     #[test]

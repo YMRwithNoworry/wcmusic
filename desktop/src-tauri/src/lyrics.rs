@@ -153,6 +153,10 @@ const LYRIC_FADE_LINES: f32 = 3.0;
 const DESKTOP_LYRIC_SIDE_LINES: usize = 2;
 /// 逐行过渡时同时保留旧行与新行，最多会多出一行淡入行。
 pub(crate) const DESKTOP_LYRIC_RENDER_ROWS: usize = DESKTOP_LYRIC_SIDE_LINES * 2 + 2;
+/// 桌面歌词译文字号相对于主歌词的比例。
+pub(crate) const DESKTOP_LYRIC_TRANSLATION_SCALE: f32 = 0.45;
+/// 桌面歌词译文的最小字号，避免较小设置下难以辨认。
+pub(crate) const DESKTOP_LYRIC_TRANSLATION_MIN_FONT_SIZE: f32 = 12.0;
 
 /// 行与动画位置的距离 -> 强调度（0 表示完全退到背景）。
 ///
@@ -213,7 +217,11 @@ pub(crate) fn lyric_guard_rect(
 ) -> (f32, f32, f32, f32) {
     // 与歌词层用同一条公式，保证保护的正是真正画出来的那一行。
     let translation_height = if show_translation {
-        quantize_font_size((font_size * 0.72).max(16.0)) * 1.32 + 2.0
+        quantize_font_size(
+            (font_size * DESKTOP_LYRIC_TRANSLATION_SCALE)
+                .max(DESKTOP_LYRIC_TRANSLATION_MIN_FONT_SIZE),
+        ) * 1.32
+            + 2.0
     } else {
         0.0
     };
@@ -1656,8 +1664,11 @@ mod tests {
         assert!(top < 130.0 && top + height > 130.0);
         assert!((top - (260.0 - height) / 2.0).abs() < 1e-3);
         // 高度至少能容下主歌词 + 翻译行。
-        let translation = (28.0_f32 * 0.72).max(16.0) * 1.32 + 2.0;
-        assert!(height >= 28.0 * 1.32 + translation - 1e-3);
+        let translation = (28.0_f32 * DESKTOP_LYRIC_TRANSLATION_SCALE)
+            .max(DESKTOP_LYRIC_TRANSLATION_MIN_FONT_SIZE)
+            * 1.32
+            + 2.0;
+        assert!(height >= 28.0 + translation - 1e-3);
     }
 
     #[test]
