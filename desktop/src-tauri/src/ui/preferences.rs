@@ -869,6 +869,7 @@ impl Desktop {
 
         ScrollArea::new("preferences-scroll")
             .vertical()
+            .track_scroll(&self.preferences_scroll)
             .size_full()
             .bg(theme_background)
             .text_color(theme_foreground)

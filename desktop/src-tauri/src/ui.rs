@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -40,6 +42,7 @@ pub(crate) use theme::apply_brand_theme;
 const NOW_PLAYING_LYRIC_ROW_HEIGHT: f32 = 78.0;
 const NOW_PLAYING_LYRIC_TOP_PADDING: f32 = 280.0;
 const LYRIC_RELOCK_ALIGNMENT_TOLERANCE: f32 = 0.2;
+const MOUSE_WHEEL_SCROLL_DURATION: Duration = Duration::from_millis(150);
 const TRACK_INDEX_COLUMN_WIDTH: f32 = 28.0;
 const TRACK_ALBUM_COLUMN_WIDTH: f32 = 160.0;
 const TRACK_DURATION_COLUMN_WIDTH: f32 = 44.0;
@@ -90,6 +93,22 @@ struct PageSnapshot {
     status: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MouseScrollRegion {
+    Lyrics,
+    Preferences,
+    PlaylistDetail,
+    Page,
+}
+
+struct MouseScrollAnimation {
+    region: MouseScrollRegion,
+    handle: ScrollHandle,
+    from_y: f32,
+    target_y: f32,
+    started_at: Instant,
+}
+
 pub(super) struct Desktop {
     state: Arc<AppState>,
     settings: AppSettings,
@@ -97,6 +116,10 @@ pub(super) struct Desktop {
     main_window: AnyWindowHandle,
     player: Entity<Player>,
     now_playing_lyrics_scroll: ScrollHandle,
+    preferences_scroll: ScrollHandle,
+    playlist_detail_scroll: ScrollHandle,
+    page_scroll: ScrollHandle,
+    mouse_scroll_animations: Rc<RefCell<Vec<MouseScrollAnimation>>>,
     now_playing_lyrics_following: bool,
     lyrics_scroll_interaction_active: bool,
     lyrics_follow_check_revision: u64,
@@ -150,6 +173,10 @@ impl Desktop {
             cx.new(|cx| TextInput::new(window, cx).placeholder("搜索歌曲、歌手或专辑"));
         let player = cx.new(|cx| Player::new(state.clone(), cx));
         let now_playing_lyrics_scroll = ScrollHandle::new();
+        let preferences_scroll = ScrollHandle::new();
+        let playlist_detail_scroll = ScrollHandle::new();
+        let page_scroll = ScrollHandle::new();
+        let mouse_scroll_animations = Rc::default();
         let playback_sampled_at = Instant::now();
         let player_subscription = cx.observe_in(&player, window, |this, player, _, cx| {
             this.playback_sampled_at = Instant::now();
@@ -217,6 +244,10 @@ impl Desktop {
             main_window,
             player,
             now_playing_lyrics_scroll,
+            preferences_scroll,
+            playlist_detail_scroll,
+            page_scroll,
+            mouse_scroll_animations,
             now_playing_lyrics_following: true,
             lyrics_scroll_interaction_active: false,
             lyrics_follow_check_revision: 0,
@@ -350,6 +381,202 @@ impl Desktop {
                 }
             });
         }));
+    }
+
+    fn visible_mouse_scroll_regions(&self) -> Vec<(MouseScrollRegion, ScrollHandle)> {
+        if self.page == Page::NowPlaying && self.selected_playlist.is_none() {
+            return vec![(
+                MouseScrollRegion::Lyrics,
+                self.now_playing_lyrics_scroll.clone(),
+            )];
+        }
+
+        let mut regions = Vec::with_capacity(2);
+        if self.page == Page::Settings {
+            regions.push((
+                MouseScrollRegion::Preferences,
+                self.preferences_scroll.clone(),
+            ));
+        }
+        if self.selected_playlist.is_some() {
+            regions.push((
+                MouseScrollRegion::PlaylistDetail,
+                self.playlist_detail_scroll.clone(),
+            ));
+        } else {
+            regions.push((MouseScrollRegion::Page, self.page_scroll.clone()));
+        }
+        regions
+    }
+
+    fn route_mouse_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        regions: &[(MouseScrollRegion, ScrollHandle)],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.source != ScrollSource::Pointer || event.delta.precise() || cx.reduce_motion() {
+            self.cancel_mouse_scroll_at(event.position, regions);
+            return false;
+        }
+
+        let delta_y = event.delta.pixel_delta(window.line_height()).y.as_f32();
+        if delta_y == 0.0 {
+            return false;
+        }
+
+        let mut candidates = regions
+            .iter()
+            .filter_map(|(region, handle)| {
+                let bounds = handle.bounds();
+                let max_y = handle.max_offset().y.as_f32().max(0.0);
+                (max_y > 0.0 && bounds.contains(&event.position)).then(|| {
+                    let area = bounds.size.width.as_f32() * bounds.size.height.as_f32();
+                    (*region, handle.clone(), max_y, area)
+                })
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by(|left, right| left.3.total_cmp(&right.3));
+
+        for (region, handle, max_y, _) in candidates {
+            let offset_y = handle.offset().y.as_f32();
+            let current_target_y = self
+                .mouse_scroll_animations
+                .borrow()
+                .iter()
+                .find(|animation| animation.region == region)
+                .map_or(offset_y, |animation| animation.target_y);
+            let target_y = mouse_scroll_target(current_target_y, delta_y, max_y);
+            if (target_y - current_target_y).abs() < 0.01 {
+                continue;
+            }
+
+            let now = Instant::now();
+            let mut animations = self.mouse_scroll_animations.borrow_mut();
+            if let Some(animation) = animations
+                .iter_mut()
+                .find(|animation| animation.region == region)
+            {
+                animation.handle = handle;
+                animation.from_y = offset_y;
+                animation.target_y = target_y;
+                animation.started_at = now;
+            } else {
+                animations.push(MouseScrollAnimation {
+                    region,
+                    handle,
+                    from_y: offset_y,
+                    target_y,
+                    started_at: now,
+                });
+            }
+            drop(animations);
+
+            if region == MouseScrollRegion::Lyrics {
+                self.handle_lyrics_scroll(cx);
+            }
+            window.request_animation_frame();
+            return true;
+        }
+
+        false
+    }
+
+    fn cancel_mouse_scroll_at(
+        &mut self,
+        position: Point<Pixels>,
+        regions: &[(MouseScrollRegion, ScrollHandle)],
+    ) {
+        let region = regions
+            .iter()
+            .filter(|(_, handle)| {
+                handle.max_offset().y > Pixels::ZERO && handle.bounds().contains(&position)
+            })
+            .min_by(|(_, left), (_, right)| {
+                let left_bounds = left.bounds();
+                let right_bounds = right.bounds();
+                let left_area = left_bounds.size.width.as_f32() * left_bounds.size.height.as_f32();
+                let right_area =
+                    right_bounds.size.width.as_f32() * right_bounds.size.height.as_f32();
+                left_area.total_cmp(&right_area)
+            })
+            .map(|(region, _)| *region);
+
+        if let Some(region) = region {
+            self.mouse_scroll_animations
+                .borrow_mut()
+                .retain(|animation| animation.region != region);
+        }
+    }
+
+    fn cancel_mouse_scroll_animations(&mut self) {
+        self.mouse_scroll_animations.borrow_mut().clear();
+    }
+
+    fn mouse_scroll_controller(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let animations = self.mouse_scroll_animations.clone();
+        let reduce_motion = cx.reduce_motion();
+        let desktop = cx.weak_entity();
+        let regions = self.visible_mouse_scroll_regions();
+
+        canvas(
+            move |_, window, _| {
+                let now = Instant::now();
+                let mut animations = animations.borrow_mut();
+                animations.retain_mut(|animation| {
+                    let max_y = animation.handle.max_offset().y.as_f32().max(0.0);
+                    let target_y = animation.target_y.clamp(-max_y, 0.0);
+                    let elapsed = now.saturating_duration_since(animation.started_at);
+                    let progress = if reduce_motion {
+                        1.0
+                    } else {
+                        (elapsed.as_secs_f32() / MOUSE_WHEEL_SCROLL_DURATION.as_secs_f32())
+                            .clamp(0.0, 1.0)
+                    };
+                    let offset = animation.handle.offset();
+                    animation.handle.set_offset(point(
+                        offset.x,
+                        px(mouse_scroll_offset(animation.from_y, target_y, progress)),
+                    ));
+                    progress < 1.0
+                });
+                if !animations.is_empty() {
+                    window.request_animation_frame();
+                }
+            },
+            move |_, _, window, _| {
+                let desktop_for_scroll = desktop.clone();
+                let regions_for_scroll = regions.clone();
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let handled = desktop_for_scroll
+                        .update(cx, |this, cx| {
+                            this.route_mouse_scroll(event, window, &regions_for_scroll, cx)
+                        })
+                        .unwrap_or(false);
+                    if handled {
+                        cx.stop_propagation();
+                    }
+                });
+
+                let desktop_for_pointer = desktop.clone();
+                let regions_for_pointer = regions.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = desktop_for_pointer.update(cx, |this, _| {
+                            this.cancel_mouse_scroll_at(event.position, &regions_for_pointer);
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 
     fn sync_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -708,6 +935,7 @@ impl Desktop {
         if self.page == page {
             return;
         }
+        self.cancel_mouse_scroll_animations();
         self.previous_page = if page == Page::NowPlaying {
             Some(PageSnapshot {
                 page: self.page,
@@ -2694,6 +2922,11 @@ impl Desktop {
             };
             ("page-scroll", page)
         };
+        let scroll_handle = if self.selected_playlist.is_some() {
+            &self.playlist_detail_scroll
+        } else {
+            &self.page_scroll
+        };
         v_flex()
             .flex_1()
             .min_w_0()
@@ -2711,6 +2944,7 @@ impl Desktop {
             .child(
                 ScrollArea::new(scroll_id)
                     .vertical()
+                    .track_scroll(scroll_handle)
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
@@ -2743,6 +2977,7 @@ impl Render for Desktop {
             .font_family(theme::FONT)
             .bg(cx.theme().colors.bg)
             .text_color(cx.theme().colors.fg)
+            .child(self.mouse_scroll_controller(cx))
             .child(
                 h_flex()
                     .flex_shrink_0()
@@ -2972,9 +3207,22 @@ fn should_follow_lyrics(
         <= 1
 }
 
+fn mouse_scroll_target(current_target: f32, delta: f32, max_offset: f32) -> f32 {
+    (current_target + delta).clamp(-max_offset.max(0.0), 0.0)
+}
+
+fn mouse_scroll_offset(from: f32, target: f32, progress: f32) -> f32 {
+    let progress = progress.clamp(0.0, 1.0);
+    let eased_progress = 1.0 - (1.0 - progress).powi(3);
+    from + (target - from) * eased_progress
+}
+
 #[cfg(test)]
 mod lyrics_follow_tests {
-    use super::{NOW_PLAYING_LYRIC_ROW_HEIGHT, should_follow_lyrics};
+    use super::{
+        NOW_PLAYING_LYRIC_ROW_HEIGHT, mouse_scroll_offset, mouse_scroll_target,
+        should_follow_lyrics,
+    };
 
     #[test]
     fn locks_at_the_playing_line_and_its_neighbors() {
@@ -3031,5 +3279,20 @@ mod lyrics_follow_tests {
     fn does_not_lock_without_an_active_lyric() {
         assert!(!should_follow_lyrics(0.0, None, 20));
         assert!(!should_follow_lyrics(0.0, Some(0), 0));
+    }
+
+    #[test]
+    fn mouse_wheel_scroll_target_stays_within_the_scroll_extent() {
+        assert_eq!(mouse_scroll_target(-40.0, -120.0, 200.0), -160.0);
+        assert_eq!(mouse_scroll_target(-180.0, -120.0, 200.0), -200.0);
+        assert_eq!(mouse_scroll_target(-20.0, 60.0, 200.0), 0.0);
+    }
+
+    #[test]
+    fn mouse_wheel_scroll_moves_continuously_toward_its_target() {
+        let midpoint = mouse_scroll_offset(0.0, -120.0, 0.5);
+        assert_eq!(mouse_scroll_offset(0.0, -120.0, 0.0), 0.0);
+        assert!(midpoint < 0.0 && midpoint > -120.0);
+        assert_eq!(mouse_scroll_offset(0.0, -120.0, 1.0), -120.0);
     }
 }
