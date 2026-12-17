@@ -430,12 +430,13 @@ impl Render for OverlayView {
         } else {
             drawing.background_color
         };
+        let can_manipulate = overlay_can_be_manipulated(self.style.locked, drawing.hidden);
         let mut surface = div()
             .id("desktop-lyrics-overlay")
             .relative()
             .size_full()
             .when_some(background_color, |surface, color| surface.bg(color))
-            .when(!drawing.hidden, |surface| {
+            .when(can_manipulate, |surface| {
                 surface.window_control_area(WindowControlArea::Drag)
             })
             // 画布没有固有尺寸，必须填满歌词窗口才能按真实高度计算行距。
@@ -451,11 +452,15 @@ impl Render for OverlayView {
         if let Some(close) = close {
             surface = surface.child(div().absolute().top_2().right_2().child(close));
         }
-        if !self.style.locked {
+        if can_manipulate {
             surface = add_resize_handles(surface);
         }
         surface
     }
+}
+
+fn overlay_can_be_manipulated(locked: bool, hidden: bool) -> bool {
+    !locked && !hidden
 }
 
 #[derive(Clone, Copy)]
@@ -993,9 +998,20 @@ fn set_native_style(_hwnd: isize, _style: &LyricsStyle, _paused: bool) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{LineTransition, fit_overlay_font_size, overlay_translation_font_size};
+    use super::{
+        LineTransition, fit_overlay_font_size, overlay_can_be_manipulated,
+        overlay_translation_font_size,
+    };
     use gpui::px;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn locked_overlay_cannot_be_dragged_or_resized() {
+        assert!(!overlay_can_be_manipulated(true, false));
+        assert!(!overlay_can_be_manipulated(true, true));
+        assert!(!overlay_can_be_manipulated(false, true));
+        assert!(overlay_can_be_manipulated(false, false));
+    }
 
     #[test]
     fn desktop_lyric_position_stays_still_until_the_current_line_changes() {
