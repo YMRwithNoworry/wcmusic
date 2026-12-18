@@ -1,10 +1,10 @@
 # WCMusic
 
-WCMusic 是面向 Windows 与 Android 的音乐播放器。Windows 桌面端使用 Rust + Ely GPUI Components 原生客户端，Android 使用 Flutter；Rust 核心负责曲库数据、歌单解析和洛雪自定义音源的 QuickJS 初始化校验。
+WCMusic 是面向 Windows 与 Android 的音乐播放器。Windows 桌面端使用 Rust + CPUI 原生客户端，Android 使用 Flutter；Rust 核心负责曲库数据、歌单解析和洛雪自定义音源的 QuickJS 初始化校验。
 
 ## Windows 桌面客户端
 
-Windows 桌面端是原生 Rust + Ely GPUI Components 应用，直接复用 `native/wcmusic_core`，不依赖 Tauri 或 Web 前端工具链。开发构建需要 Rust 1.100.1 或更新版本、Visual Studio 2022 C++ 桌面开发组件和 Windows SDK。
+Windows 桌面端是原生 Rust + CPUI 应用，直接复用 `native/wcmusic_core`，不依赖 Tauri 或 Web 前端工具链。开发构建需要 Rust 1.100.1 或更新版本、Visual Studio 2022 C++ 桌面开发组件和 Windows SDK。源码暂保存在 `desktop/src-tauri/` 目录，沿用此前的目录名称。
 
 ```text
 nu build_desktop.nu
@@ -14,14 +14,11 @@ nu build_desktop.nu
 
 ## 桌面歌词
 
-桌面歌词由 Windows Ely GPUI Components 原生客户端绘制，歌词解析与排版计算位于 `desktop/src-tauri/src/lyrics.rs`，窗口保持置顶、无边框和透明，并按 LX Music 的交互实现：
+歌词解析与时间计算位于 `desktop/src-tauri/src/lyrics.rs`，CPUI 窗口渲染位于 `desktop/src-tauri/src/cpui_frontend/lyrics_overlay.rs`。桌面歌词使用独立透明、无边框窗口，支持置顶、暂停隐藏与记忆窗口位置：
 
-- 无边框透明窗口只画歌词：当前行居中放大，已播放部分逐字填充高亮色，上一行与下一行以更小字号淡出，靠近窗口边缘继续减弱
-- 文字描边保证在浅色壁纸上同样清晰，可选上下滚动、缩放或直接切换三种歌词动画
-- 默认锁定：锁定时整扇窗口对鼠标穿透，点击会落到下层应用；解锁后可拖动窗口、滚动滚轮调字号，并显示工具条（字号、面板、单行、翻译、卡拉OK、锁定、关闭）
-- 解锁状态下右键打开设置面板：对齐、动画、单行、翻译、卡拉OK、描边、描边颜色、背景、置顶、暂停隐藏、歌词偏移、重置位置
-- 设置面板与主界面“设置 → 桌面歌词”共用同一份样式，任何一处修改都会立刻同步并写入 `settings.json`
-- 托盘菜单新增“桌面歌词”子菜单：开关歌词、锁定解锁、增减字号、窗口回到默认位置
+- 当前行使用连续裁剪填色实现卡拉 OK 效果，歌词换行时带有上下滑动动画，并可在下方显示平台译文
+- 锁定时窗口鼠标穿透；解锁后可拖动歌词窗口，播放栏的桌面歌词按钮右键可切换锁定状态
+- 歌词字号、颜色、描边、背景透明度、对齐、动画、翻译、暂停隐藏与偏移读取桌面设置；窗口拖动位置会保存到 `settings.json`
 
 ## 当前能力
 
@@ -58,7 +55,7 @@ nu build_desktop.nu
 ## 工具链
 
 - Flutter 3.44.8 / Dart 3.12.2（Android）
-- Rust 1.100.1（Windows Ely GPUI 桌面端）
+- Rust 1.100.1（Windows CPUI 桌面端）
 - GraalVM JDK 25（本地默认 Java 工具链）
 - OpenJDK 21（Android 打包的 `JdkImageTransform`）
 - Android SDK 36、Build Tools 36、NDK 28.2
@@ -87,7 +84,7 @@ flutter build apk --release --target-platform android-arm64
 
 Windows 桌面端本地构建可执行文件为 `desktop/src-tauri/target/release/wcmusic-desktop.exe`，使用 `nu build_desktop.nu` 构建。GitHub Actions 会用 Inno Setup 生成安装包，并同时生成包含多个文件的便携 ZIP。脚本默认使用 Rust 1.100.1，可通过 `WCMUSIC_CARGO_TOOLCHAIN` 覆盖；构建版本由 `build.rs` 从根目录 `pubspec.yaml` 读取。
 
-自动发布由 [Release 工作流](.github/workflows/release.yml) 完成：普通分支推送 → 递增 `pubspec.yaml` 版本并锁定源码提交 → Windows 原生 GPUI / Android Flutter 构建 → GitHub Release → 同步官网版本、下载链接与日志 → 部署 https://wcmusic.pages.dev/。机器人写回的提交带 `[skip ci]`，避免重复构建。发布任务要求 Windows 和 Android 均构建成功；任一失败都不会发布，也不会回退到旧 APK。
+自动发布由 [Release 工作流](.github/workflows/release.yml) 完成：普通分支推送 → 递增 `pubspec.yaml` 版本并锁定源码提交 → Windows 原生 CPUI / Android Flutter 构建 → GitHub Release → 同步官网版本、下载链接与日志 → 部署 https://wcmusic.pages.dev/。机器人写回的提交带 `[skip ci]`，避免重复构建。发布任务要求 Windows 和 Android 均构建成功；任一失败都不会发布，也不会回退到旧 APK。
 
 仓库 Settings → Secrets and variables → Actions 需要以下配置：
 
@@ -105,6 +102,6 @@ GitHub 发布使用内置 `GITHUB_TOKEN`，无需另配 GitHub Token。手动运
 lib/data/       平台服务与 Repository 实现
 lib/domain/     领域模型和 Repository 接口
 lib/ui/         主题、ViewModel、功能页面和组件
-desktop/src-tauri/ 原生 Ely GPUI Windows 客户端
+desktop/src-tauri/ 原生 CPUI Windows 客户端（目录沿用此前的 Tauri 项目名称）
 native/         Rust 曲库、SQLite、歌单和音源运行时
 ```

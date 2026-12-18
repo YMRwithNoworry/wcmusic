@@ -72,7 +72,7 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   windows:
-    name: 构建原生 GPUI Windows 包
+    name: 构建原生 CPUI Windows 包
     needs: version
     runs-on: windows-latest
     timeout-minutes: 45
@@ -106,13 +106,13 @@ jobs:
         run: flutter test
       - name: Rust 核心测试
         run: cargo test --manifest-path native/wcmusic_core/Cargo.toml
-      - name: 构建 GPUI Windows
+      - name: 构建 CPUI Windows
         run: cargo build --locked --release --jobs 2 --manifest-path desktop/src-tauri/Cargo.toml
       - name: 打包 Windows 安装包和便携包
         shell: pwsh
         run: |
           $exe = "desktop\src-tauri\target\release\wcmusic-desktop.exe"
-          if (-not (Test-Path $exe)) { throw "Native GPUI Windows executable not found: $exe" }
+          if (-not (Test-Path $exe)) { throw "Native CPUI Windows executable not found: $exe" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $staging = Join-Path $env:RUNNER_TEMP "wcmusic-windows-x64-portable"
           if (Test-Path $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
