@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../../domain/models/track.dart';
@@ -39,7 +40,7 @@ class _SearchViewState extends State<SearchView> {
           SearchBar(
             controller: _controller,
             hintText: '输入歌曲、艺术家或专辑',
-            leading: const Icon(Icons.search),
+            leading: const Icon(LucideIcons.search),
             trailing: [
               if (_controller.text.isNotEmpty)
                 IconButton(
@@ -48,14 +49,14 @@ class _SearchViewState extends State<SearchView> {
                     setState(() {});
                     viewModel.searchOnline('');
                   },
-                  icon: const Icon(Icons.close),
+                  icon: const Icon(LucideIcons.x),
                   tooltip: '清除',
                 ),
               IconButton.filled(
                 onPressed: viewModel.isSearchingOnline
                     ? null
                     : () => viewModel.searchOnline(_controller.text),
-                icon: const Icon(Icons.arrow_forward),
+                icon: const Icon(LucideIcons.arrowRight),
                 tooltip: '搜索',
               ),
             ],
@@ -83,7 +84,7 @@ class _SearchViewState extends State<SearchView> {
     if (viewModel.isSearchingOnline) {
       return const _SearchStatus(
         key: ValueKey('loading'),
-        icon: Icons.graphic_eq,
+        icon: LucideIcons.audioWaveform,
         title: '正在寻找声音',
         loading: true,
       );
@@ -91,12 +92,12 @@ class _SearchViewState extends State<SearchView> {
     if (viewModel.onlineSearchError case final error?) {
       return _SearchStatus(
         key: const ValueKey('error'),
-        icon: Icons.wifi_off,
+        icon: LucideIcons.wifiOff,
         title: '暂时无法搜索',
         detail: error,
         action: FilledButton.icon(
           onPressed: () => viewModel.searchOnline(_controller.text),
-          icon: const Icon(Icons.refresh),
+          icon: const Icon(LucideIcons.refreshCw),
           label: const Text('重试'),
         ),
       );
@@ -104,7 +105,7 @@ class _SearchViewState extends State<SearchView> {
     if (viewModel.onlineQuery.isEmpty) {
       return const _SearchStatus(
         key: ValueKey('idle'),
-        icon: Icons.travel_explore,
+        icon: LucideIcons.compass,
         title: '从一次搜索开始',
       );
     }
@@ -113,14 +114,14 @@ class _SearchViewState extends State<SearchView> {
         return Column(
           key: ValueKey('empty-page-${viewModel.onlineSearchPage}'),
           children: [
-            const _SearchStatus(icon: Icons.search_off, title: '这一页没有更多歌曲'),
+            const _SearchStatus(icon: LucideIcons.searchX, title: '这一页没有更多歌曲'),
             _SearchPagination(viewModel: viewModel),
           ],
         );
       }
       return const _SearchStatus(
         key: ValueKey('empty'),
-        icon: Icons.search_off,
+        icon: LucideIcons.searchX,
         title: '没有找到匹配歌曲',
       );
     }
@@ -157,7 +158,7 @@ class _SearchPagination extends StatelessWidget {
                     viewModel.onlineQuery,
                     page: viewModel.onlineSearchPage - 1,
                   ),
-            icon: const Icon(Icons.chevron_left),
+            icon: const Icon(LucideIcons.chevronLeft),
             tooltip: '上一页',
           ),
           const SizedBox(width: 12),
@@ -170,7 +171,7 @@ class _SearchPagination extends StatelessWidget {
                     viewModel.onlineQuery,
                     page: viewModel.onlineSearchPage + 1,
                   ),
-            icon: const Icon(Icons.chevron_right),
+            icon: const Icon(LucideIcons.chevronRight),
             tooltip: '下一页',
           ),
         ],
@@ -236,8 +237,8 @@ class _OnlineTrackRow extends StatelessWidget {
               onPressed: () => showTrackFavoriteMenu(context, track),
               icon: Icon(
                 active && viewModel.isPlaying
-                    ? Icons.graphic_eq
-                    : Icons.more_horiz,
+                    ? LucideIcons.audioWaveform
+                    : LucideIcons.ellipsis,
                 color: active ? Theme.of(context).colorScheme.primary : null,
               ),
               tooltip: '更多',

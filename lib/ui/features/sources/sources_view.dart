@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../../domain/models/source_import_result.dart';
@@ -24,14 +25,14 @@ class SourcesView extends StatelessWidget {
           onPressed: viewModel.isImportingSources
               ? null
               : () => _pickDirectory(context),
-          icon: const Icon(Icons.folder_open),
+          icon: const Icon(LucideIcons.folderOpen),
           label: const Text('导入文件夹'),
         ),
         FilledButton.tonalIcon(
           onPressed: viewModel.isImportingSources
               ? null
               : () => _pickScript(context),
-          icon: const Icon(Icons.add_link),
+          icon: const Icon(LucideIcons.link),
           label: const Text('导入脚本'),
         ),
       ],
@@ -297,8 +298,8 @@ class _SourceRow extends StatelessWidget {
                 message: selected ? '当前整曲解析音源' : '选择该音源用于整曲解析',
                 child: Icon(
                   selected
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_unchecked,
+                      ? LucideIcons.circleDot
+                      : LucideIcons.circle,
                   color: selected
                       ? Theme.of(context).colorScheme.primary
                       : Theme.of(context).colorScheme.onSurfaceVariant,
@@ -314,7 +315,7 @@ class _SourceRow extends StatelessWidget {
               color: Theme.of(context).colorScheme.primaryContainer,
               borderRadius: BorderRadius.circular(8),
             ),
-            child: const Icon(Icons.extension),
+            child: const Icon(LucideIcons.puzzle),
           ),
           const SizedBox(width: 16),
           Expanded(
@@ -342,15 +343,15 @@ class _SourceRow extends StatelessWidget {
           Tooltip(
             message: '已通过 Rust 运行时校验',
             child: Icon(
-              Icons.verified_outlined,
+              LucideIcons.badgeCheck,
               color: Theme.of(context).colorScheme.primary,
             ),
           ),
           if (source.isBuiltIn)
-            const Tooltip(message: '应用内置音源', child: Icon(Icons.lock_outline))
+            const Tooltip(message: '应用内置音源', child: Icon(LucideIcons.lock))
           else
             PopupMenuButton<_SourceAction>(
-              icon: const Icon(Icons.more_horiz),
+              icon: const Icon(LucideIcons.ellipsis),
               tooltip: '音源菜单',
               onSelected: (action) {
                 switch (action) {
@@ -368,7 +369,7 @@ class _SourceRow extends StatelessWidget {
                     value: _SourceAction.select,
                     child: Row(
                       children: [
-                        Icon(Icons.radio_button_checked),
+                        Icon(LucideIcons.circleDot),
                         SizedBox(width: 12),
                         Text('设为整曲解析音源'),
                       ],
@@ -378,7 +379,7 @@ class _SourceRow extends StatelessWidget {
                   value: _SourceAction.delete,
                   child: const Row(
                     children: [
-                      Icon(Icons.delete_outline),
+                      Icon(LucideIcons.trash2),
                       SizedBox(width: 12),
                       Text('删除音源'),
                     ],
@@ -412,7 +413,7 @@ class _SourceEmptyState extends StatelessWidget {
       child: Column(
         children: [
           Icon(
-            Icons.hub_outlined,
+            LucideIcons.network,
             size: 44,
             color: Theme.of(context).colorScheme.primary,
           ),

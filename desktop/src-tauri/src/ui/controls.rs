@@ -65,7 +65,6 @@ pub(super) struct Button {
     label: Option<SharedString>,
     aria_label: Option<SharedString>,
     icon: Option<IconName>,
-    icon_filled: bool,
     tooltip: Option<SharedString>,
     variant: ButtonVariant,
     custom: Option<ButtonStyle>,
@@ -85,7 +84,6 @@ impl Button {
             label: None,
             aria_label: None,
             icon: None,
-            icon_filled: false,
             tooltip: None,
             variant: ButtonVariant::Secondary,
             custom: None,
@@ -109,11 +107,6 @@ impl Button {
 
     pub(super) fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
-        self
-    }
-
-    pub(super) fn filled_icon(mut self) -> Self {
-        self.icon_filled = true;
         self
     }
 
@@ -222,19 +215,10 @@ impl RenderOnce for Button {
             IconSize::Sm
         };
         let icon = self.icon.map(|name| {
-            if self.icon_filled && name == IconName::Heart {
-                svg()
-                    .data(include_bytes!("heart-filled.svg"))
-                    .size(cx.theme().icon_size(icon_size))
-                    .flex_none()
-                    .text_color(style.foreground)
-                    .into_any_element()
-            } else {
-                Icon::new(name)
-                    .size(icon_size)
-                    .color(style.foreground)
-                    .into_any_element()
-            }
+            Icon::new(name)
+                .size(icon_size)
+                .color(style.foreground)
+                .into_any_element()
         });
         let mut button = h_flex()
             .id(self.id)

@@ -1,5 +1,6 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../../../domain/models/track.dart';
 import '../../core/organic_artwork.dart';
@@ -19,12 +20,12 @@ class LibraryView extends StatelessWidget {
       actions: [
         IconButton.filledTonal(
           onPressed: () => _createFolder(context),
-          icon: const Icon(Icons.create_new_folder_outlined),
+          icon: const Icon(LucideIcons.folderPlus),
           tooltip: '新建文件夹',
         ),
         IconButton.filledTonal(
           onPressed: () => _pickAudio(context),
-          icon: const Icon(Icons.add),
+          icon: const Icon(LucideIcons.plus),
           tooltip: '添加本地音乐',
         ),
       ],
@@ -48,7 +49,7 @@ class LibraryView extends StatelessWidget {
                 TextField(
                   onChanged: viewModel.setQuery,
                   decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
+                    prefixIcon: Icon(LucideIcons.search),
                     hintText: '搜索歌曲、艺术家或专辑',
                   ),
                 ),
@@ -133,7 +134,7 @@ class _FolderList extends StatelessWidget {
         ListTile(
           selected: viewModel.selectedFolderId == null,
           onTap: () => viewModel.selectFolder(null),
-          leading: const Icon(Icons.music_note),
+          leading: const Icon(LucideIcons.music2),
           title: const Text('全部歌曲'),
           trailing: Text(
             '${viewModel.tracks.length}',
@@ -146,7 +147,7 @@ class _FolderList extends StatelessWidget {
           ListTile(
             selected: viewModel.selectedFolderId == folder.id,
             onTap: () => viewModel.selectFolder(folder.id),
-            leading: const Icon(Icons.folder_outlined),
+            leading: const Icon(LucideIcons.folder),
             title: Text(
               folder.name,
               maxLines: 1,
@@ -161,7 +162,7 @@ class _FolderList extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
                 IconButton(
-                  icon: const Icon(Icons.delete_outline, size: 18),
+                  icon: const Icon(LucideIcons.trash2, size: 18),
                   onPressed: () => _confirmDelete(context, folder.id),
                   tooltip: '删除文件夹',
                   visualDensity: VisualDensity.compact,
@@ -266,7 +267,7 @@ class _TrackRow extends StatelessWidget {
                 track,
                 removableFolderId: viewModel.selectedFolderId,
               ),
-              icon: const Icon(Icons.more_horiz),
+              icon: const Icon(LucideIcons.ellipsis),
               tooltip: '更多',
             ),
           ],
@@ -291,7 +292,7 @@ class _EmptyLibrary extends StatelessWidget {
       child: Column(
         children: [
           Icon(
-            Icons.music_note,
+            LucideIcons.music2,
             size: 42,
             color: Theme.of(context).colorScheme.primary,
           ),

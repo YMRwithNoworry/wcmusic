@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../../domain/models/playback_mode.dart';
@@ -21,9 +22,9 @@ class PlaybackModeButton extends StatelessWidget {
   }
 
   IconData _iconFor(PlaybackMode mode) => switch (mode) {
-    PlaybackMode.sequence => Icons.playlist_play,
-    PlaybackMode.listLoop => Icons.repeat,
-    PlaybackMode.shuffle => Icons.shuffle,
-    PlaybackMode.singleLoop => Icons.repeat_one,
+    PlaybackMode.sequence => LucideIcons.listMusic,
+    PlaybackMode.listLoop => LucideIcons.repeat,
+    PlaybackMode.shuffle => LucideIcons.shuffle,
+    PlaybackMode.singleLoop => LucideIcons.repeat1,
   };
 }

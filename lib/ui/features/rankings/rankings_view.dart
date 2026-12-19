@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../../data/services/online_search_service.dart';
@@ -40,7 +41,7 @@ class _RankingsViewState extends State<RankingsView> {
           onPressed: viewModel.isLoadingRankings
               ? null
               : () => viewModel.loadRankings(viewModel.rankingChannel),
-          icon: const Icon(Icons.refresh),
+          icon: const Icon(LucideIcons.refreshCw),
           tooltip: '刷新排行榜',
         ),
       ],
@@ -159,7 +160,7 @@ class _RankingDropdown extends StatelessWidget {
       initialValue: viewModel.selectedRanking?.id,
       decoration: const InputDecoration(
         labelText: '选择榜单',
-        prefixIcon: Icon(Icons.leaderboard_outlined),
+        prefixIcon: Icon(LucideIcons.chartNoAxesColumnIncreasing),
       ),
       items: [
         for (final ranking in viewModel.rankings)
@@ -269,8 +270,8 @@ class _RankingTrackRow extends StatelessWidget {
                 onPressed: () => showTrackFavoriteMenu(context, track),
                 icon: Icon(
                   active && viewModel.isPlaying
-                      ? Icons.graphic_eq
-                      : Icons.more_horiz,
+                      ? LucideIcons.audioWaveform
+                      : LucideIcons.ellipsis,
                 ),
                 tooltip: '更多',
               ),
@@ -357,14 +358,14 @@ class _ErrorState extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 48),
       child: Column(
         children: [
-          const Icon(Icons.leaderboard_outlined, size: 42),
+          const Icon(LucideIcons.chartNoAxesColumnIncreasing, size: 42),
           const SizedBox(height: 12),
           Text(message, textAlign: TextAlign.center),
           if (onRetry != null) ...[
             const SizedBox(height: 18),
             FilledButton.icon(
               onPressed: onRetry,
-              icon: const Icon(Icons.refresh),
+              icon: const Icon(LucideIcons.refreshCw),
               label: const Text('重试'),
             ),
           ],

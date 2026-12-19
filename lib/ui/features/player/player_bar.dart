@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/breathing_widget.dart';
@@ -82,7 +83,7 @@ class PlayerBar extends StatelessWidget {
                         const SizedBox(width: 2),
                         IconButton(
                           onPressed: viewModel.playPrevious,
-                          icon: const Icon(Icons.skip_previous),
+                          icon: const Icon(LucideIcons.skipBack),
                           tooltip: '上一首',
                         ),
                         const SizedBox(width: 2),
@@ -96,8 +97,8 @@ class PlayerBar extends StatelessWidget {
                             duration: const Duration(milliseconds: 180),
                             child: Icon(
                               viewModel.isPlaying
-                                  ? Icons.pause
-                                  : Icons.play_arrow,
+                                  ? LucideIcons.pause
+                                  : LucideIcons.play,
                               key: ValueKey(viewModel.isPlaying),
                             ),
                           ),
@@ -108,7 +109,7 @@ class PlayerBar extends StatelessWidget {
                         const SizedBox(width: 2),
                         IconButton(
                           onPressed: viewModel.playNext,
-                          icon: const Icon(Icons.skip_next),
+                          icon: const Icon(LucideIcons.skipForward),
                           tooltip: '下一首',
                         ),
                         const SizedBox(width: 2),

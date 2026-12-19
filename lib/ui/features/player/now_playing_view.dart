@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../../domain/models/track.dart';
@@ -59,7 +60,7 @@ class NowPlayingView extends StatelessWidget {
                     top: 10,
                     child: IconButton.filledTonal(
                       onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close),
+                      icon: const Icon(LucideIcons.x),
                       tooltip: '关闭聚焦播放',
                     ),
                   ),
@@ -165,7 +166,7 @@ class _FocusedPlayer extends StatelessWidget {
                         onTap: viewModel.playPrevious,
                         child: IconButton(
                           onPressed: null,
-                          icon: const Icon(Icons.skip_previous, size: 34),
+                          icon: const Icon(LucideIcons.skipBack, size: 34),
                           tooltip: '上一首',
                         ),
                       ),
@@ -180,8 +181,8 @@ class _FocusedPlayer extends StatelessWidget {
                             onPressed: null,
                             icon: Icon(
                               viewModel.isPlaying
-                                  ? Icons.pause
-                                  : Icons.play_arrow,
+                                  ? LucideIcons.pause
+                                  : LucideIcons.play,
                             ),
                             tooltip: viewModel.isPlaying ? '暂停' : '播放',
                           ),
@@ -192,7 +193,7 @@ class _FocusedPlayer extends StatelessWidget {
                         onTap: viewModel.playNext,
                         child: IconButton(
                           onPressed: null,
-                          icon: const Icon(Icons.skip_next, size: 34),
+                          icon: const Icon(LucideIcons.skipForward, size: 34),
                           tooltip: '下一首',
                         ),
                       ),

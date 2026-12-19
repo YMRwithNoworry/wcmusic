@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -42,7 +43,7 @@ class HomeView extends StatelessWidget {
                     onPressed: viewModel.recentTracks.isEmpty
                         ? viewModel.refreshRecentTracks
                         : viewModel.shuffleRecentTracks,
-                    icon: const Icon(Icons.casino_outlined),
+                    icon: const Icon(LucideIcons.dices),
                     tooltip: '换一批',
                   ),
                 ],
@@ -59,7 +60,7 @@ class HomeView extends StatelessWidget {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Icon(Icons.cloud_off_outlined),
+                        const Icon(LucideIcons.cloudOff),
                         const SizedBox(width: 10),
                         Flexible(
                           child: Text(
@@ -138,7 +139,7 @@ class _PlatformPlaylists extends StatelessWidget {
               onPressed: viewModel.platformPlaylists.isEmpty
                   ? viewModel.refreshPlatformPlaylists
                   : viewModel.shufflePlatformPlaylists,
-              icon: const Icon(Icons.casino_outlined),
+              icon: const Icon(LucideIcons.dices),
               tooltip: '换一批',
             ),
           ],
@@ -155,7 +156,7 @@ class _PlatformPlaylists extends StatelessWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.cloud_off_outlined),
+                  const Icon(LucideIcons.cloudOff),
                   const SizedBox(width: 10),
                   Text(viewModel.platformPlaylistError ?? '点击载入平台歌单'),
                 ],
@@ -256,12 +257,12 @@ class _PlatformPlaylists extends StatelessWidget {
                   ),
                   IconButton(
                     onPressed: () => _openPlatform(sheetContext, playlist.url),
-                    icon: const Icon(Icons.open_in_new),
+                    icon: const Icon(LucideIcons.externalLink),
                     tooltip: '打开平台页面',
                   ),
                   IconButton(
                     onPressed: () => Navigator.pop(sheetContext),
-                    icon: const Icon(Icons.close),
+                    icon: const Icon(LucideIcons.x),
                     tooltip: '关闭',
                   ),
                 ],
@@ -306,7 +307,7 @@ class _PlatformPlaylists extends StatelessWidget {
                       trailing: IconButton(
                         onPressed: () =>
                             showTrackFavoriteMenu(sheetContext, track),
-                        icon: const Icon(Icons.more_horiz),
+                        icon: const Icon(LucideIcons.ellipsis),
                         tooltip: '更多',
                       ),
                       onLongPress: () =>
@@ -394,7 +395,7 @@ class _PlatformPlaylistTile extends StatelessWidget {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : Icon(
-                            isFavorite ? Icons.bookmark : Icons.bookmark_border,
+                            isFavorite ? LucideIcons.bookmark : LucideIcons.bookmark,
                           ),
                     tooltip: isLoading
                         ? '正在载入歌单'
@@ -469,7 +470,7 @@ class _Featured extends StatelessWidget {
             const SizedBox(height: 26),
             FilledButton.icon(
               onPressed: () => viewModel.playTrack(track),
-              icon: const Icon(Icons.play_arrow),
+              icon: const Icon(LucideIcons.play),
               label: const Text('播放'),
             ),
           ],

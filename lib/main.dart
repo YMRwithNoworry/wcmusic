@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:provider/provider.dart';
@@ -13,6 +14,7 @@ import 'ui/features/player/player_view_model.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  LucideIcons.forceCompileTimeTreeShaking();
   MediaKit.ensureInitialized();
   final windowService = DesktopWindowService();
   await windowService.initialize();

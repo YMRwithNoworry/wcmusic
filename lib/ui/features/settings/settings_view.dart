@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../../domain/models/playback_quality.dart';
@@ -96,17 +97,17 @@ class _SettingsViewState extends State<SettingsView> {
                     segments: const [
                       ButtonSegment(
                         value: ThemeMode.system,
-                        icon: Icon(Icons.settings_brightness_outlined),
+                        icon: Icon(LucideIcons.monitorCog),
                         label: Text('系统'),
                       ),
                       ButtonSegment(
                         value: ThemeMode.light,
-                        icon: Icon(Icons.light_mode_outlined),
+                        icon: Icon(LucideIcons.sun),
                         label: Text('日间'),
                       ),
                       ButtonSegment(
                         value: ThemeMode.dark,
-                        icon: Icon(Icons.dark_mode_outlined),
+                        icon: Icon(LucideIcons.moon),
                         label: Text('夜间'),
                       ),
                     ],
@@ -128,10 +129,10 @@ class _SettingsViewState extends State<SettingsView> {
             title: '帮助与反馈',
             children: [
               ListTile(
-                leading: const Icon(Icons.feedback_outlined),
+                leading: const Icon(LucideIcons.messageSquare),
                 title: const Text('问题反馈'),
                 subtitle: const Text('反馈将通过邮件送达开发者'),
-                trailing: const Icon(Icons.chevron_right),
+                trailing: const Icon(LucideIcons.chevronRight),
                 onTap: () => showDialog<void>(
                   context: context,
                   builder: (_) => const FeedbackDialog(),

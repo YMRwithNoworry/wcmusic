@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../data/services/feedback_service.dart';
 
@@ -83,7 +84,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
               children: [
                 Row(
                   children: [
-                    Icon(Icons.feedback_outlined, color: colors.primary),
+                    Icon(LucideIcons.messageSquare, color: colors.primary),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
@@ -96,7 +97,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
                           ? null
                           : () => Navigator.of(context).pop(),
                       tooltip: '关闭反馈',
-                      icon: const Icon(Icons.close),
+                      icon: const Icon(LucideIcons.x),
                     ),
                   ],
                 ),
@@ -224,7 +225,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
                             dimension: 16,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(Icons.send_outlined),
+                        : const Icon(LucideIcons.send),
                     label: Text(_isSubmitting ? '正在发送' : '发送反馈'),
                   ),
                 ),

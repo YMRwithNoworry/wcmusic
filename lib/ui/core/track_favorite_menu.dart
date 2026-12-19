@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../domain/models/track.dart';
@@ -47,7 +48,7 @@ Future<void> showTrackFavoriteMenu(
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.download_outlined, size: 20),
+              Icon(LucideIcons.download, size: 20),
               SizedBox(width: 10),
               Text('下载', style: TextStyle(fontSize: 14)),
             ],
@@ -60,7 +61,7 @@ Future<void> showTrackFavoriteMenu(
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.download_outlined, size: 20),
+              Icon(LucideIcons.download, size: 20),
               SizedBox(width: 10),
               Text('下载 · 原始音质', style: TextStyle(fontSize: 14)),
             ],
@@ -74,7 +75,7 @@ Future<void> showTrackFavoriteMenu(
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.folder_off_outlined, size: 20),
+              Icon(LucideIcons.folderMinus, size: 20),
               SizedBox(width: 10),
               Text('移出当前文件夹', style: TextStyle(fontSize: 14)),
             ],
@@ -89,8 +90,8 @@ Future<void> showTrackFavoriteMenu(
             children: [
               Icon(
                 folder.trackIds.contains(track.id)
-                    ? Icons.check_circle_outline
-                    : Icons.folder_outlined,
+                    ? LucideIcons.circleCheck
+                    : LucideIcons.folder,
                 size: 20,
               ),
               const SizedBox(width: 10),
@@ -112,7 +113,7 @@ Future<void> showTrackFavoriteMenu(
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.create_new_folder_outlined, size: 20),
+            Icon(LucideIcons.folderPlus, size: 20),
             SizedBox(width: 10),
             Text('新建文件夹并收藏', style: TextStyle(fontSize: 14)),
           ],
@@ -188,10 +189,10 @@ Future<String?> _showDownloadQualityPicker(
 }
 
 IconData _downloadQualityIcon(String quality) => switch (quality) {
-  '128k' => Icons.music_note_outlined,
-  '320k' => Icons.graphic_eq,
-  'flac' || 'ape' || 'wav' => Icons.high_quality_outlined,
-  _ => Icons.audio_file_outlined,
+  '128k' => LucideIcons.music2,
+  '320k' => LucideIcons.audioWaveform,
+  'flac' || 'ape' || 'wav' => LucideIcons.gem,
+  _ => LucideIcons.fileAudio,
 };
 
 Future<String?> _promptFolderName(BuildContext context) async {

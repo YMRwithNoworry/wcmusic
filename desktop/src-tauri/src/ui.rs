@@ -1683,7 +1683,7 @@ impl Desktop {
                                         "收藏歌单"
                                     })
                                     .when(is_saved, |button| {
-                                        button.filled_icon().custom(
+                                        button.custom(
                                             ButtonStyle::new(cx)
                                                 .color(transparent_black())
                                                 .foreground(cx.theme().colors.danger)
@@ -2829,7 +2829,7 @@ impl Desktop {
                             .icon(IconName::Heart)
                             .tooltip(if favorite { "取消收藏" } else { "收藏" })
                             .when(favorite, |button| {
-                                button.filled_icon().custom(
+                                button.custom(
                                     ButtonStyle::new(cx)
                                         .color(transparent_black())
                                         .foreground(cx.theme().colors.danger)
@@ -3122,7 +3122,7 @@ impl Desktop {
                     })
                     .disabled(current.is_none())
                     .when(favorite, |button| {
-                        button.filled_icon().custom(
+                        button.custom(
                             ButtonStyle::new(cx)
                                 .color(transparent_black())
                                 .foreground(cx.theme().colors.danger)

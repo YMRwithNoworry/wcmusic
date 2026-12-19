@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../../domain/models/playback_quality.dart';
@@ -91,9 +92,9 @@ class VolumeControl extends StatelessWidget {
   }
 
   IconData _icon(double volume) {
-    if (volume <= .001) return Icons.volume_off;
-    if (volume < .5) return Icons.volume_down;
-    return Icons.volume_up;
+    if (volume <= .001) return LucideIcons.volumeX;
+    if (volume < .5) return LucideIcons.volume1;
+    return LucideIcons.volume2;
   }
 }
 
@@ -127,7 +128,7 @@ class DownloadButton extends StatelessWidget {
     return PopupMenuButton<String>(
       enabled: track != null,
       tooltip: '选择音质并下载',
-      icon: const Icon(Icons.download_outlined),
+      icon: const Icon(LucideIcons.download),
       onSelected: (value) => viewModel.downloadTrackAtQuality(
         track!,
         value,
@@ -152,7 +153,7 @@ class DownloadButton extends StatelessWidget {
                 : viewModel.playbackQuality.sourceValue,
             child: const Row(
               children: [
-                Icon(Icons.audio_file_outlined, size: 20),
+                Icon(LucideIcons.fileAudio, size: 20),
                 SizedBox(width: 10),
                 Text('原始音质（由音源决定）'),
               ],
@@ -163,10 +164,10 @@ class DownloadButton extends StatelessWidget {
   }
 
   IconData _qualityIcon(String quality) => switch (quality) {
-    '128k' => Icons.music_note_outlined,
-    '320k' => Icons.graphic_eq,
-    'flac' || 'ape' || 'wav' => Icons.high_quality_outlined,
-    _ => Icons.audio_file_outlined,
+    '128k' => LucideIcons.music2,
+    '320k' => LucideIcons.audioWaveform,
+    'flac' || 'ape' || 'wav' => LucideIcons.gem,
+    _ => LucideIcons.fileAudio,
   };
 }
 
@@ -182,7 +183,7 @@ class FloatingLyricsButton extends StatelessWidget {
     return IconButton(
       key: const ValueKey('floatingLyricsToggle'),
       onPressed: () => viewModel.setFloatingLyrics(!enabled),
-      icon: Icon(enabled ? Icons.lyrics : Icons.lyrics_outlined),
+      icon: Icon(enabled ? LucideIcons.captions : LucideIcons.captions),
       color: enabled ? Theme.of(context).colorScheme.primary : null,
       tooltip: enabled ? '关闭$label' : '开启$label',
     );

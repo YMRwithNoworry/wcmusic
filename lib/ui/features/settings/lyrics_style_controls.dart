@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../player/player_view_model.dart';
@@ -188,7 +189,7 @@ class _ColorRow extends StatelessWidget {
                 ),
               ),
               child: color == selected
-                  ? Icon(Icons.check, size: 18, color: _contrast(color))
+                  ? Icon(LucideIcons.check, size: 18, color: _contrast(color))
                   : null,
             ),
           ),

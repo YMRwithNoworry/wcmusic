@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../home/home_view.dart';
@@ -23,25 +24,25 @@ class _MusicShellState extends State<MusicShell> {
   int _index = 0;
 
   static const _destinations = [
-    (icon: Icons.spa_outlined, selected: Icons.spa, label: '此刻'),
-    (icon: Icons.search, selected: Icons.manage_search, label: '搜索'),
+    (icon: LucideIcons.sparkles, selected: LucideIcons.sparkles, label: '此刻'),
+    (icon: LucideIcons.search, selected: LucideIcons.search, label: '搜索'),
     (
-      icon: Icons.leaderboard_outlined,
-      selected: Icons.leaderboard,
+      icon: LucideIcons.chartNoAxesColumnIncreasing,
+      selected: LucideIcons.chartNoAxesColumnIncreasing,
       label: '榜单',
     ),
     (
-      icon: Icons.library_music_outlined,
-      selected: Icons.library_music,
+      icon: LucideIcons.library,
+      selected: LucideIcons.library,
       label: '曲库',
     ),
     (
-      icon: Icons.queue_music_outlined,
-      selected: Icons.queue_music,
+      icon: LucideIcons.listMusic,
+      selected: LucideIcons.listMusic,
       label: '歌单',
     ),
-    (icon: Icons.extension_outlined, selected: Icons.extension, label: '音源'),
-    (icon: Icons.tune_outlined, selected: Icons.tune, label: '设置'),
+    (icon: LucideIcons.puzzle, selected: LucideIcons.puzzle, label: '音源'),
+    (icon: LucideIcons.slidersHorizontal, selected: LucideIcons.slidersHorizontal, label: '设置'),
   ];
 
   static const _pages = [
@@ -186,7 +187,7 @@ class _BrandMark extends StatelessWidget {
           color: Theme.of(context).colorScheme.primary,
           borderRadius: BorderRadius.circular(8),
         ),
-        child: const Icon(Icons.graphic_eq, color: Colors.white),
+        child: const Icon(LucideIcons.audioWaveform, color: Colors.white),
       ),
     );
   }

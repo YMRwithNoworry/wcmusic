@@ -1,5 +1,6 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -22,7 +23,7 @@ class PlaylistsView extends StatelessWidget {
       actions: [
         FilledButton.tonalIcon(
           onPressed: () => _import(context),
-          icon: const Icon(Icons.file_open),
+          icon: const Icon(LucideIcons.fileText),
           label: const Text('导入'),
         ),
       ],
@@ -100,11 +101,11 @@ class PlaylistsView extends StatelessWidget {
                         IconButton(
                           onPressed: () =>
                               viewModel.removeSavedPlaylist(playlist),
-                          icon: const Icon(Icons.bookmark),
+                          icon: const Icon(LucideIcons.bookmark),
                           tooltip: '取消收藏',
                         )
                       else
-                        const Icon(Icons.chevron_right),
+                        const Icon(LucideIcons.chevronRight),
                     ],
                   ),
                 ),
@@ -167,12 +168,12 @@ class PlaylistsView extends StatelessWidget {
                     IconButton(
                       onPressed: () =>
                           _open(sheetContext, playlist.externalUrl!),
-                      icon: const Icon(Icons.open_in_new),
+                      icon: const Icon(LucideIcons.externalLink),
                       tooltip: '打开平台页面',
                     ),
                   IconButton(
                     onPressed: () => Navigator.of(sheetContext).pop(),
-                    icon: const Icon(Icons.close),
+                    icon: const Icon(LucideIcons.x),
                     tooltip: '关闭',
                   ),
                 ],
@@ -217,7 +218,7 @@ class PlaylistsView extends StatelessWidget {
                       trailing: IconButton(
                         onPressed: () =>
                             showTrackFavoriteMenu(sheetContext, track),
-                        icon: const Icon(Icons.more_horiz),
+                        icon: const Icon(LucideIcons.ellipsis),
                         tooltip: '更多',
                       ),
                       onLongPress: () =>
