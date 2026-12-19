@@ -119,6 +119,7 @@ pub(super) struct Desktop {
     preferences_scroll: ScrollHandle,
     playlist_detail_scroll: ScrollHandle,
     page_scroll: ScrollHandle,
+    now_playing_lyrics_scroll_target_y: Option<f32>,
     mouse_scroll_animations: Vec<MouseScrollAnimation>,
     _mouse_scroll_animation_task: Option<Task<()>>,
     mouse_scroll_animation_running: bool,
@@ -190,6 +191,7 @@ impl Desktop {
             if track_key != this.now_playing_track_key {
                 this.now_playing_track_key = track_key;
                 this.now_playing_lyrics_following = true;
+                this.now_playing_lyrics_scroll_target_y = None;
                 this.lyrics_scroll_interaction_active = false;
                 this.lyrics_follow_check_revision =
                     this.lyrics_follow_check_revision.wrapping_add(1);
@@ -250,6 +252,7 @@ impl Desktop {
             preferences_scroll,
             playlist_detail_scroll,
             page_scroll,
+            now_playing_lyrics_scroll_target_y: None,
             mouse_scroll_animations: Vec::new(),
             _mouse_scroll_animation_task: None,
             mouse_scroll_animation_running: false,
@@ -388,6 +391,7 @@ impl Desktop {
     }
 
     fn set_lyrics_following(&mut self, following: bool, cx: &mut Context<Self>) {
+        self.now_playing_lyrics_scroll_target_y = None;
         self.lyrics_scroll_interaction_active = false;
         self.lyrics_follow_check_revision = self.lyrics_follow_check_revision.wrapping_add(1);
         self.lyrics_follow_check_task.take();
@@ -474,7 +478,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> bool {
         if event.source != ScrollSource::Pointer || event.delta.precise() || cx.reduce_motion() {
-            self.cancel_mouse_scroll_at(event.position, regions);
+            self.cancel_mouse_scroll_at(event.position, regions, cx);
             return false;
         }
 
@@ -498,14 +502,19 @@ impl Desktop {
 
         for (region, handle, max_y, _) in candidates {
             let offset_y = finite_scroll_value(handle.offset().y.as_f32());
-            let current_target_y = self
-                .mouse_scroll_animations
-                .iter()
-                .find(|animation| animation.region == region)
-                .map_or(offset_y, |animation| animation.target_y);
+            let current_target_y = self.current_mouse_scroll_target(region, offset_y);
             let target_y = mouse_scroll_target(current_target_y, delta_y, max_y);
             if (target_y - current_target_y).abs() < 0.01 {
                 continue;
+            }
+
+            if region == MouseScrollRegion::Lyrics {
+                // Drive lyric scrolling through GPUI's keyed spring element. It
+                // keeps ScrollHandle mutations in the layout animation path.
+                self.now_playing_lyrics_scroll_target_y = Some(target_y);
+                self.handle_lyrics_scroll(cx);
+                cx.notify();
+                return true;
             }
 
             let now = Instant::now();
@@ -528,9 +537,6 @@ impl Desktop {
                 });
             }
 
-            if region == MouseScrollRegion::Lyrics {
-                self.handle_lyrics_scroll(cx);
-            }
             self.start_mouse_scroll_animation(cx);
             return true;
         }
@@ -542,8 +548,9 @@ impl Desktop {
         &mut self,
         position: Point<Pixels>,
         regions: &[(MouseScrollRegion, ScrollHandle)],
+        cx: &mut Context<Self>,
     ) {
-        let region = regions
+        let matching_region = regions
             .iter()
             .filter(|(_, handle)| {
                 handle.max_offset().y > Pixels::ZERO && handle.bounds().contains(&position)
@@ -556,9 +563,14 @@ impl Desktop {
                     right_bounds.size.width.as_f32() * right_bounds.size.height.as_f32();
                 left_area.total_cmp(&right_area)
             })
-            .map(|(region, _)| *region);
+            .map(|(region, handle)| (*region, handle.clone()));
 
-        if let Some(region) = region {
+        if let Some((region, handle)) = matching_region {
+            if region == MouseScrollRegion::Lyrics {
+                self.now_playing_lyrics_scroll_target_y =
+                    Some(finite_scroll_value(handle.offset().y.as_f32()));
+                cx.notify();
+            }
             self.mouse_scroll_animations
                 .retain(|animation| animation.region != region);
         }
@@ -566,6 +578,18 @@ impl Desktop {
 
     fn cancel_mouse_scroll_animations(&mut self) {
         self.mouse_scroll_animations.clear();
+        self.now_playing_lyrics_scroll_target_y = None;
+    }
+
+    fn current_mouse_scroll_target(&self, region: MouseScrollRegion, offset_y: f32) -> f32 {
+        if region == MouseScrollRegion::Lyrics {
+            self.now_playing_lyrics_scroll_target_y.unwrap_or(offset_y)
+        } else {
+            self.mouse_scroll_animations
+                .iter()
+                .find(|animation| animation.region == region)
+                .map_or(offset_y, |animation| animation.target_y)
+        }
     }
 
     fn start_mouse_scroll_animation(&mut self, cx: &mut Context<Self>) {
@@ -644,8 +668,8 @@ impl Desktop {
                 let regions_for_pointer = regions.clone();
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
-                        let _ = desktop_for_pointer.update(cx, |this, _| {
-                            this.cancel_mouse_scroll_at(event.position, &regions_for_pointer);
+                        let _ = desktop_for_pointer.update(cx, |this, cx| {
+                            this.cancel_mouse_scroll_at(event.position, &regions_for_pointer, cx);
                         });
                     }
                 });
@@ -2214,10 +2238,11 @@ impl Desktop {
         });
         let initial_scroll_offset = (-self.now_playing_lyrics_scroll.offset().y.as_f32()).max(0.0);
         let follow_scroll = self.now_playing_lyrics_following;
+        let manual_scroll_target_y = self.now_playing_lyrics_scroll_target_y;
         let target_scroll_offset = if follow_scroll {
             active_line_index.unwrap_or(0) as f32 * NOW_PLAYING_LYRIC_ROW_HEIGHT
         } else {
-            initial_scroll_offset
+            manual_scroll_target_y.map_or(initial_scroll_offset, |target_y| -target_y)
         };
         let lyrics_content = if player.lines.is_empty() {
             v_flex()
@@ -2236,7 +2261,10 @@ impl Desktop {
             );
             v_flex()
                 .w_full()
-                .on_scroll(cx.listener(|this, _, _, cx| this.handle_lyrics_scroll(cx)))
+                .on_scroll(cx.listener(|this, _, _, cx| {
+                    this.now_playing_lyrics_scroll_target_y = None;
+                    this.handle_lyrics_scroll(cx);
+                }))
                 .pt(px(NOW_PLAYING_LYRIC_TOP_PADDING))
                 .pb(px(NOW_PLAYING_LYRIC_TOP_PADDING))
                 .children(player.lines.iter().enumerate().map(|(index, line)| {
@@ -2322,7 +2350,7 @@ impl Desktop {
                         .to(target_scroll_offset)
                         .from(initial_scroll_offset),
                     move |view, offset| {
-                        if follow_scroll && (offset - target_scroll_offset).abs() > 0.01 {
+                        if (offset - target_scroll_offset).abs() > 0.01 {
                             scroll.set_offset(point(px(0.), px(-offset)));
                         }
                         view
