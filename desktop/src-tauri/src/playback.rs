@@ -886,7 +886,17 @@ fn try_aggregate_candidate(
 
 /// 优先边下边播，流式解码失败时退回整曲下载。
 fn try_play_url(active: &mut AudioPlayer, url: &str, use_proxy: bool) -> Result<(), String> {
-    let result =
+    // rodio 的 FLAC 解码器需要在初始化时回读文件尾部获取流信息。
+    // `AudioStream` 是单向增长的网络缓冲，这个 seek 会让流式初始化一直等待，
+    // 导致酷狗返回 FLAC 时播放请求长时间卡在 loading。FLAC 直接整曲下载后再解码，
+    // 仍保留 MP3 等格式的边下边播体验。
+    let result = if is_flac_url(url) {
+        download_audio_with_proxy(url, use_proxy).and_then(|bytes| {
+            active
+                .play(bytes)
+                .map_err(|error| format!("整曲播放失败：{error}"))
+        })
+    } else {
         match open_streaming_source(url, use_proxy).and_then(|stream| active.play_stream(stream)) {
             Ok(()) => Ok(()),
             Err(stream_error) => match download_audio_with_proxy(url, use_proxy) {
@@ -897,12 +907,19 @@ fn try_play_url(active: &mut AudioPlayer, url: &str, use_proxy: bool) -> Result<
                     "流式播放失败：{stream_error}；整曲下载失败：{download_error}"
                 )),
             },
-        };
+        }
+    };
     if result.is_err() {
         // 解码初始化失败后，流式下载线程不会再被 sink 所有权清理。
         active.stop();
     }
     result
+}
+
+fn is_flac_url(url: &str) -> bool {
+    url.split(['?', '#'])
+        .next()
+        .is_some_and(|path| path.to_ascii_lowercase().ends_with(".flac"))
 }
 
 fn finish_start(track: Track, active: &AudioPlayer, shared: &Arc<Mutex<Shared>>) {
@@ -1390,5 +1407,12 @@ mod tests {
             Some("https://last.example/audio 不可播放")
         );
         assert_eq!(attempts, urls);
+    }
+
+    #[test]
+    fn detects_flac_urls_for_non_streaming_decode() {
+        assert!(is_flac_url("https://cdn.example/song.FLAC"));
+        assert!(is_flac_url("https://cdn.example/song.flac?token=1"));
+        assert!(!is_flac_url("https://cdn.example/song.mp3"));
     }
 }
