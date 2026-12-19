@@ -19,6 +19,7 @@ use serde_json::Value;
 use wcmusic_core::{OnlineSearchChannel, Track, TrackSource, search_online_with_proxy};
 
 const LYRICS_MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+const LYRIC_MATCH_CANDIDATES_PER_PLATFORM: usize = 3;
 
 const PANEL_TOP: f32 = 42.0;
 const PANEL_LEFT: f32 = 14.0;
@@ -545,15 +546,14 @@ fn fetch_matching_platform_lyrics_for_source(
         let query = query.as_str();
         let requests = channels.map(|channel| {
             scope.spawn(move || {
-                search_online_with_proxy(query, channel, 10, use_proxy)
-                    .ok()?
-                    .into_iter()
-                    .find(|candidate| matches_lyric_track(track, candidate))
+                let candidates = search_online_with_proxy(query, channel, 10, use_proxy).ok()?;
+                Some(matching_lyric_candidates(track, candidates))
             })
         });
         requests
             .into_iter()
             .filter_map(|request| request.join().ok().flatten())
+            .flatten()
             .collect::<Vec<_>>()
     });
     candidates.dedup_by(|left, right| left.source == right.source && left.id == right.id);
@@ -633,6 +633,14 @@ fn matches_lyric_track(original: &Track, candidate: &Track) -> bool {
         || original_artist == candidate_artist
         || original_artist.contains(&candidate_artist)
         || candidate_artist.contains(&original_artist)
+}
+
+fn matching_lyric_candidates(original: &Track, candidates: Vec<Track>) -> Vec<Track> {
+    candidates
+        .into_iter()
+        .filter(|candidate| matches_lyric_track(original, candidate))
+        .take(LYRIC_MATCH_CANDIDATES_PER_PLATFORM)
+        .collect()
 }
 
 fn normalize_lyric_match_text(value: &str) -> String {
@@ -1385,6 +1393,43 @@ mod tests {
     }
 
     #[test]
+    fn keeps_multiple_matching_platform_candidates_for_translation_fallback() {
+        let original = Track {
+            id: "kg-original".to_owned(),
+            title: "IVORY TOWER (feat. SennaRin)".to_owned(),
+            artist: "澤野弘之、SennaRin".to_owned(),
+            album: String::new(),
+            duration_ms: 0,
+            uri: String::new(),
+            artwork_uri: None,
+            source: TrackSource::Kg,
+            source_id: Some("original-hash".to_owned()),
+            quality: None,
+        };
+        let mut candidates = Vec::new();
+        for (id, artist) in [
+            ("wrong-artist", "別の歌手"),
+            ("first-match", "澤野弘之 / SennaRin"),
+            ("second-match", "澤野弘之、SennaRin"),
+            ("third-match", "澤野弘之、SennaRin"),
+            ("fourth-match", "澤野弘之、SennaRin"),
+        ] {
+            let mut candidate = Track::local(id, original.title.clone(), "");
+            candidate.source = TrackSource::Tx;
+            candidate.source_id = Some(id.to_owned());
+            candidate.artist = artist.to_owned();
+            candidates.push(candidate);
+        }
+
+        let matches = matching_lyric_candidates(&original, candidates);
+
+        assert_eq!(matches.len(), LYRIC_MATCH_CANDIDATES_PER_PLATFORM);
+        assert_eq!(matches[0].id, "first-match");
+        assert_eq!(matches[1].id, "second-match");
+        assert_eq!(matches[2].id, "third-match");
+    }
+
+    #[test]
     fn parses_translations_returned_with_kuwo_lyrics() {
         let response = serde_json::json!({
             "data": {
@@ -1758,11 +1803,11 @@ mod tests {
     #[test]
     #[ignore = "联网探针：需要真实音乐平台接口"]
     fn fetches_translation_from_real_platforms() {
-        fn probe(source: TrackSource, source_id: &str, label: &str) {
+        fn probe(source: TrackSource, source_id: &str, title: &str, artist: &str, label: &str) {
             let track = Track {
                 id: source_id.to_owned(),
-                title: String::new(),
-                artist: String::new(),
+                title: title.to_owned(),
+                artist: artist.to_owned(),
                 album: String::new(),
                 duration_ms: 0,
                 uri: String::new(),
@@ -1794,7 +1839,26 @@ mod tests {
                 Err(error) => panic!("{label}: 抓取失败：{error}"),
             }
         }
-        probe(TrackSource::Tx, "000akynZ2Rbro5", "QQ Lemon");
-        probe(TrackSource::Wy, "536622304", "网易 Lemon");
+        probe(
+            TrackSource::Kg,
+            "73BFA06BB0D52FAC8F8FBCC40F10D854",
+            "IVORY TOWER (feat. SennaRin)",
+            "澤野弘之、SennaRin",
+            "Kugou Dragon Raja IVORY TOWER",
+        );
+        probe(
+            TrackSource::Tx,
+            "000akynZ2Rbro5",
+            "Lemon",
+            "米津玄師",
+            "QQ Lemon",
+        );
+        probe(
+            TrackSource::Wy,
+            "536622304",
+            "Lemon",
+            "米津玄師",
+            "网易 Lemon",
+        );
     }
 }
