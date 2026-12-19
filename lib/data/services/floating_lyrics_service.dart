@@ -89,7 +89,7 @@ class PlatformFloatingLyricsService implements FloatingLyricsService {
   @override
   Future<void> setStyle(LyricsOverlayStyle style) async {
     _style = style;
-    if (!Platform.isWindows) return;
+    if (!isSupported) return;
     _ensureHandler();
     await _channel.invokeMethod<void>('setStyle', _styleArguments(style));
   }

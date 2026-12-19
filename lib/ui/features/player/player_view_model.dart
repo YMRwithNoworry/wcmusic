@@ -882,6 +882,7 @@ class PlayerViewModel extends ChangeNotifier {
         floatingLyricsEnabled = value;
         message = value ? '歌词浮层已开启' : '歌词浮层已关闭';
         if (value) {
+          await floatingLyricsService.setStyle(lyricsStyle);
           final track = current;
           if (track == null) {
             await floatingLyricsService.update(

@@ -11,22 +11,41 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val channelName = "wcmusic/lyrics_overlay"
+    private var lyricsEnabled = false
+
+    companion object {
+        private var overlayChannel: MethodChannel? = null
+
+        fun notifyOverlay(method: String, arguments: Map<String, Any>) {
+            overlayChannel?.invokeMethod(method, arguments)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        overlayChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        overlayChannel!!
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "setEnabled" -> {
                         val enabled = call.argument<Boolean>("enabled") == true
-                        result.success(setLyricsEnabled(enabled))
+                        val succeeded = setLyricsEnabled(enabled)
+                        if (succeeded) lyricsEnabled = enabled
+                        result.success(succeeded)
                     }
                     "update" -> {
                         updateLyrics(
                             call.argument<String>("title").orEmpty(),
                             call.argument<String>("currentLine").orEmpty(),
                             call.argument<String>("nextLine").orEmpty(),
+                            call.argument<ArrayList<String>>("lines") ?: arrayListOf(),
+                            call.argument<Int>("currentIndex") ?: -1,
+                            (call.argument<Number>("lineProgress")?.toDouble() ?: 0.0),
                         )
+                        result.success(null)
+                    }
+                    "setStyle" -> {
+                        updateLyricsStyle(call.arguments as? Map<*, *> ?: emptyMap<Any, Any>())
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -55,13 +74,47 @@ class MainActivity : FlutterActivity() {
         return true
     }
 
-    private fun updateLyrics(title: String, currentLine: String, nextLine: String) {
+    private fun updateLyrics(
+        title: String,
+        currentLine: String,
+        nextLine: String,
+        lines: ArrayList<String>,
+        currentIndex: Int,
+        lineProgress: Double,
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) return
         ContextCompat.startForegroundService(this, Intent(this, LyricsOverlayService::class.java).apply {
             action = LyricsOverlayService.ACTION_UPDATE
             putExtra(LyricsOverlayService.EXTRA_TITLE, title)
             putExtra(LyricsOverlayService.EXTRA_CURRENT_LINE, currentLine)
             putExtra(LyricsOverlayService.EXTRA_NEXT_LINE, nextLine)
+            putStringArrayListExtra(LyricsOverlayService.EXTRA_LINES, lines)
+            putExtra(LyricsOverlayService.EXTRA_CURRENT_INDEX, currentIndex)
+            putExtra(LyricsOverlayService.EXTRA_LINE_PROGRESS, lineProgress)
         })
     }
+
+    private fun updateLyricsStyle(arguments: Map<*, *>) {
+        if (!lyricsEnabled) return
+        ContextCompat.startForegroundService(this, Intent(this, LyricsOverlayService::class.java).apply {
+            action = LyricsOverlayService.ACTION_STYLE
+            putExtra(LyricsOverlayService.EXTRA_FONT_FAMILY, arguments["fontFamily"] as? String)
+            putExtra(LyricsOverlayService.EXTRA_FONT_SIZE, number(arguments["fontSize"], 24.0))
+            putExtra(LyricsOverlayService.EXTRA_ALIGNMENT, arguments["align"] as? String)
+            putExtra(LyricsOverlayService.EXTRA_TEXT_COLOR, number(arguments["textColor"], 0xFFF3F3F3.toDouble()).toLong())
+            putExtra(LyricsOverlayService.EXTRA_BACKGROUND_COLOR, number(arguments["backgroundColor"], 0xFF141416.toDouble()).toLong())
+            putExtra(LyricsOverlayService.EXTRA_OPACITY, number(arguments["opacity"], 0.92))
+            putExtra(LyricsOverlayService.EXTRA_CORNER_RADIUS, number(arguments["cornerRadius"], 0.0))
+            putExtra(LyricsOverlayService.EXTRA_LOCKED, arguments["locked"] as? Boolean ?: true)
+            val x = arguments["x"]
+            val y = arguments["y"]
+            if (x is Number && y is Number) {
+                putExtra(LyricsOverlayService.EXTRA_POSITION_X, x.toDouble())
+                putExtra(LyricsOverlayService.EXTRA_POSITION_Y, y.toDouble())
+            }
+        })
+    }
+
+    private fun number(value: Any?, fallback: Double): Double =
+        (value as? Number)?.toDouble() ?: fallback
 }
