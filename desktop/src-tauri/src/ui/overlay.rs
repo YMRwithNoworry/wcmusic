@@ -21,6 +21,7 @@ pub(super) struct Overlay {
     view: Entity<OverlayView>,
     player: Entity<Player>,
     native_handle: isize,
+    locked: bool,
 }
 
 impl Overlay {
@@ -43,8 +44,9 @@ impl Overlay {
         options.titlebar = None;
         options.focus = false;
         options.kind = WindowKind::PopUp;
-        options.is_movable = true;
-        options.is_resizable = true;
+        let can_manipulate_window = overlay_window_can_be_manipulated(style.locked);
+        options.is_movable = can_manipulate_window;
+        options.is_resizable = can_manipulate_window;
         options.is_minimizable = false;
         options.window_background = WindowBackgroundAppearance::Transparent;
         options.window_min_size = Some(size(px(360.0), px(120.0)));
@@ -99,7 +101,12 @@ impl Overlay {
             view,
             player,
             native_handle,
+            locked: style.locked,
         })
+    }
+
+    pub(super) fn is_locked(&self) -> bool {
+        self.locked
     }
 
     pub(super) fn apply(&self, style: &LyricsStyle, cx: &mut App) {
@@ -460,7 +467,11 @@ impl Render for OverlayView {
 }
 
 fn overlay_can_be_manipulated(locked: bool, hidden: bool) -> bool {
-    !locked && !hidden
+    overlay_window_can_be_manipulated(locked) && !hidden
+}
+
+fn overlay_window_can_be_manipulated(locked: bool) -> bool {
+    !locked
 }
 
 #[derive(Clone, Copy)]
@@ -1000,7 +1011,7 @@ fn set_native_style(_hwnd: isize, _style: &LyricsStyle, _paused: bool) -> Result
 mod tests {
     use super::{
         LineTransition, fit_overlay_font_size, overlay_can_be_manipulated,
-        overlay_translation_font_size,
+        overlay_translation_font_size, overlay_window_can_be_manipulated,
     };
     use gpui::px;
     use std::time::{Duration, Instant};
@@ -1009,8 +1020,10 @@ mod tests {
     fn locked_overlay_cannot_be_dragged_or_resized() {
         assert!(!overlay_can_be_manipulated(true, false));
         assert!(!overlay_can_be_manipulated(true, true));
+        assert!(!overlay_window_can_be_manipulated(true));
         assert!(!overlay_can_be_manipulated(false, true));
         assert!(overlay_can_be_manipulated(false, false));
+        assert!(overlay_window_can_be_manipulated(false));
     }
 
     #[test]

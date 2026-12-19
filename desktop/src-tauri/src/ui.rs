@@ -693,6 +693,16 @@ impl Desktop {
         }
 
         let style = self.settings.lyrics.clone();
+        let lock_state_changed = self
+            .overlay
+            .as_ref()
+            .is_some_and(|overlay| overlay.is_locked() != style.locked);
+        if lock_state_changed {
+            if let Some(overlay) = self.overlay.take() {
+                cx.defer(move |cx| overlay.close(cx));
+            }
+        }
+
         if let Some(overlay) = self.overlay.clone() {
             cx.defer(move |cx| overlay.apply(&style, cx));
         } else if !self.overlay_pending {
@@ -706,7 +716,15 @@ impl Desktop {
                 });
                 if !should_open {
                     if let Some(desktop) = owner.upgrade() {
-                        let _ = desktop.update(cx, |desktop, _| desktop.overlay_pending = false);
+                        let main_window = desktop.read(cx).main_window();
+                        if let Some(main_window) = main_window.downcast::<Desktop>() {
+                            let _ = main_window.update(cx, |desktop, window, cx| {
+                                desktop.overlay_pending = false;
+                                if desktop.settings.lyrics_enabled {
+                                    desktop.sync_overlay(window, cx);
+                                }
+                            });
+                        }
                     }
                     return;
                 }
