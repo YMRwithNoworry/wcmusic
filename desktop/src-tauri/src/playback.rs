@@ -6,6 +6,7 @@
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use wcmusic_core::{OnlineSearchChannel, Track, TrackSource};
@@ -407,13 +408,42 @@ fn start(
         if !is_current_request(shared, request_id) {
             return;
         }
+        match try_cross_platform_fallback(
+            &track,
+            &scripts,
+            quality_index,
+            use_proxy,
+            shared,
+            request_id,
+            player,
+            &mut attempted_urls,
+        ) {
+            Ok(Some(recovered_track)) => {
+                if !is_current_request(shared, request_id) {
+                    if let Some(active) = player.as_mut() {
+                        active.stop();
+                    }
+                    return;
+                }
+                let active = player.as_ref().expect("成功播放时播放器已创建");
+                finish_start(recovered_track, active, shared);
+                return;
+            }
+            Ok(None) => {}
+            Err(ResolveFailure::Cancelled) => return,
+            Err(ResolveFailure::Message(error)) => {
+                fail(shared, &error);
+                return;
+            }
+        }
+
         let error = if found_candidate {
             format!(
-                "聚合模式下所有音源都无法播放：{}",
+                "聚合模式下原音源都无法播放，且未找到可播放的跨平台版本：{}",
                 last_play_error.unwrap_or_else(|| "未知播放错误".to_owned())
             )
         } else {
-            "所有音源都无法解析这首歌".to_owned()
+            "所有音源都无法解析这首歌，跨平台搜索也未找到可播放版本".to_owned()
         };
         fail(shared, &error);
         return;
@@ -423,45 +453,77 @@ fn start(
         fail(shared, "没有可用的音源脚本");
         return;
     };
-    let url = match source::resolve_url(
+    let mut attempted_urls = Vec::new();
+    let playback_error = match source::resolve_url(
         script,
         source_key,
         &song_id,
         source::QUALITIES[quality_index.min(source::QUALITIES.len() - 1)],
         use_proxy,
     ) {
-        Ok(url) => url,
-        Err(error) => {
-            fail(shared, &error);
-            return;
+        Ok(url) => {
+            attempted_urls.push(url.clone());
+            if !is_current_request(shared, request_id) {
+                return;
+            }
+            // 播放器按需创建：解析失败时无需占用设备。
+            if player.is_none() {
+                match AudioPlayer::new() {
+                    Ok(created) => *player = Some(created),
+                    Err(error) => {
+                        fail(shared, &error);
+                        return;
+                    }
+                }
+            }
+            let active = player.as_mut().expect("刚创建过");
+            let (volume, spatial, strength) = read_volume_and_spatial(shared);
+            active.set_volume(volume);
+            active.set_spatial_strength(strength);
+            active.set_spatial_audio_enabled(spatial);
+            match try_play_url(active, &url, use_proxy) {
+                Ok(()) => {
+                    if !is_current_request(shared, request_id) {
+                        active.stop();
+                        return;
+                    }
+                    finish_start(track, active, shared);
+                    return;
+                }
+                Err(error) => error,
+            }
         }
+        Err(error) => error,
     };
     if !is_current_request(shared, request_id) {
         return;
     }
-    // 播放器按需创建：没播过歌就不占用音频设备。
-    if player.is_none() {
-        match AudioPlayer::new() {
-            Ok(created) => *player = Some(created),
-            Err(error) => {
-                fail(shared, &error);
+    match try_cross_platform_fallback(
+        &track,
+        &scripts,
+        quality_index,
+        use_proxy,
+        shared,
+        request_id,
+        player,
+        &mut attempted_urls,
+    ) {
+        Ok(Some(recovered_track)) => {
+            if !is_current_request(shared, request_id) {
+                if let Some(active) = player.as_mut() {
+                    active.stop();
+                }
                 return;
             }
+            let active = player.as_ref().expect("成功播放时播放器已创建");
+            finish_start(recovered_track, active, shared);
         }
-    }
-    let active = player.as_mut().expect("刚创建过");
-    let (volume, spatial, strength) = read_volume_and_spatial(shared);
-    active.set_volume(volume);
-    active.set_spatial_strength(strength);
-    active.set_spatial_audio_enabled(spatial);
-    let result = try_play_url(active, &url, use_proxy);
-    if !is_current_request(shared, request_id) {
-        active.stop();
-        return;
-    }
-    match result {
-        Ok(()) => finish_start(track, active, shared),
-        Err(error) => fail(shared, &error),
+        Ok(None) => fail(
+            shared,
+            &format!("{playback_error}；跨平台搜索也未找到可播放版本"),
+        ),
+        Err(ResolveFailure::Cancelled) => {}
+        Err(ResolveFailure::Message(error)) => fail(shared, &error),
     }
 }
 
@@ -505,6 +567,24 @@ pub(crate) fn legacy_kugou_song_id(track: &Track) -> Option<&str> {
     (id.len() <= 12 && !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
 }
 
+pub(crate) fn recovered_playback_track<'a>(
+    queued: &Track,
+    playing: Option<&'a Track>,
+) -> Option<&'a Track> {
+    let playing = playing?;
+    if (playing.source == queued.source && playing.id == queued.id)
+        || playing
+            .source_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+        || normalized_match_text(&queued.title) != normalized_match_text(&playing.title)
+        || !artists_match(&queued.artist, &playing.artist)
+    {
+        return None;
+    }
+    Some(playing)
+}
+
 fn select_kugou_match<'a>(track: &Track, candidates: &'a [Track]) -> Option<&'a Track> {
     let title = normalized_match_text(&track.title);
     let artist = normalized_match_text(&track.artist);
@@ -544,6 +624,179 @@ fn normalized_match_text(value: &str) -> String {
         .flat_map(char::to_lowercase)
         .filter(|character| character.is_alphanumeric())
         .collect()
+}
+
+/// 原平台的音源都失败后，用歌名和歌手跨平台搜索，并逐一验证匹配曲目的播放地址。
+fn try_cross_platform_fallback(
+    track: &Track,
+    scripts: &[String],
+    quality_index: usize,
+    use_proxy: bool,
+    shared: &Arc<Mutex<Shared>>,
+    request_id: u64,
+    player: &mut Option<AudioPlayer>,
+    attempted_urls: &mut Vec<String>,
+) -> Result<Option<Track>, ResolveFailure> {
+    let query = format!("{} {}", track.title, track.artist)
+        .trim()
+        .to_owned();
+    if query.is_empty() {
+        return Ok(None);
+    }
+
+    let channels = ordered_search_channels(track.source);
+    let (tx, rx) = mpsc::channel();
+    for channel in channels.iter().copied() {
+        let tx = tx.clone();
+        let query = query.clone();
+        thread::spawn(move || {
+            let tracks = crate::online::search(&query, channel, 30, use_proxy).unwrap_or_default();
+            let _ = tx.send((channel, tracks));
+        });
+    }
+    drop(tx);
+
+    let mut results = Vec::with_capacity(channels.len());
+    while results.len() < channels.len() {
+        if !is_current_request(shared, request_id) {
+            return Err(ResolveFailure::Cancelled);
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(result) => results.push(result),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let max_quality = quality_index.min(source::QUALITIES.len() - 1);
+    for channel in channels {
+        let Some((_, candidates)) = results
+            .iter()
+            .find(|(result_channel, _)| *result_channel == channel)
+        else {
+            continue;
+        };
+        let Some(candidate) = select_recovery_match(track, candidates) else {
+            continue;
+        };
+        let Some(source_key) = source::source_key(candidate.source) else {
+            continue;
+        };
+        let Some(song_id) = candidate.source_id.as_deref() else {
+            continue;
+        };
+
+        for current_quality in (0..=max_quality).rev() {
+            match resolve_aggregate_quality(
+                scripts,
+                source_key,
+                song_id,
+                current_quality,
+                use_proxy,
+                shared,
+                request_id,
+                player,
+                attempted_urls,
+            )? {
+                AggregateQualityResult::Played => return Ok(Some(candidate.clone())),
+                AggregateQualityResult::NoCandidates
+                | AggregateQualityResult::PlaybackFailed(_) => {}
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+fn ordered_search_channels(source: TrackSource) -> Vec<OnlineSearchChannel> {
+    let preferred = match source {
+        TrackSource::Kw => Some(OnlineSearchChannel::Kuwo),
+        TrackSource::Kg => Some(OnlineSearchChannel::Kugou),
+        TrackSource::Tx => Some(OnlineSearchChannel::QqMusic),
+        TrackSource::Wy => Some(OnlineSearchChannel::Netease),
+        _ => None,
+    };
+    let mut channels = Vec::with_capacity(OnlineSearchChannel::ALL.len());
+    if let Some(preferred) = preferred {
+        channels.push(preferred);
+    }
+    channels.extend(
+        OnlineSearchChannel::ALL
+            .into_iter()
+            .filter(|channel| Some(*channel) != preferred),
+    );
+    channels
+}
+
+fn select_recovery_match<'a>(track: &Track, candidates: &'a [Track]) -> Option<&'a Track> {
+    let title = normalized_match_text(&track.title);
+    if title.is_empty() {
+        return None;
+    }
+    let mut matching: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.source != TrackSource::Local
+                && normalized_match_text(&candidate.title) == title
+                && artists_match(&track.artist, &candidate.artist)
+                && candidate
+                    .source_id
+                    .as_deref()
+                    .is_some_and(|id| !id.trim().is_empty())
+                && legacy_kugou_song_id(candidate).is_none()
+        })
+        .collect();
+    if matching.len() == 1 {
+        return matching.first().copied();
+    }
+
+    let album = normalized_match_text(&track.album);
+    if !album.is_empty() {
+        let album_matches: Vec<_> = matching
+            .iter()
+            .copied()
+            .filter(|candidate| normalized_match_text(&candidate.album) == album)
+            .collect();
+        if album_matches.len() == 1 {
+            return album_matches.first().copied();
+        }
+        if !album_matches.is_empty() {
+            matching = album_matches;
+        }
+    }
+
+    if track.duration_ms > 0 {
+        let duration_matches: Vec<_> = matching
+            .iter()
+            .copied()
+            .filter(|candidate| {
+                candidate.duration_ms > 0
+                    && candidate.duration_ms.abs_diff(track.duration_ms) <= 2_000
+            })
+            .collect();
+        if duration_matches.len() == 1 {
+            return duration_matches.first().copied();
+        }
+    }
+    None
+}
+
+fn artists_match(left: &str, right: &str) -> bool {
+    let normalize = |value: &str| {
+        value
+            .split(|character: char| {
+                matches!(
+                    character,
+                    '、' | ',' | '，' | '/' | '&' | '＆' | '|' | ';' | '；'
+                )
+            })
+            .map(normalized_match_text)
+            .filter(|artist| !artist.is_empty())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let left_artists = normalize(left);
+    let right_artists = normalize(right);
+    !left_artists.is_empty() && left_artists == right_artists
 }
 
 /// 尝试一个聚合地址，并把可重试的错误记下来。
@@ -792,6 +1045,23 @@ mod tests {
         track
     }
 
+    fn recovery_track(
+        source: TrackSource,
+        source_id: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        duration_ms: u64,
+    ) -> Track {
+        let mut track = Track::local("track-id", title, "");
+        track.source = source;
+        track.source_id = Some(source_id.to_owned());
+        track.artist = artist.to_owned();
+        track.album = album.to_owned();
+        track.duration_ms = duration_ms;
+        track
+    }
+
     #[test]
     fn detects_legacy_numeric_kugou_ids_but_keeps_hashes() {
         let legacy = kugou_track("kg-184624900", "IVORY TOWER", "SennaRin", "龙族");
@@ -845,6 +1115,111 @@ mod tests {
         ];
 
         assert!(select_kugou_match(&imported, &candidates).is_none());
+    }
+
+    #[test]
+    fn finds_cross_platform_match_with_reordered_artist_names() {
+        let imported = recovery_track(
+            TrackSource::Wy,
+            "3454385502",
+            "把回忆拼好给你",
+            "苏也莉、霓虹兔",
+            "把回忆拼好给你",
+            231_000,
+        );
+        let candidate = recovery_track(
+            TrackSource::Tx,
+            "tx-mid-123",
+            "把回忆拼好给你",
+            "霓虹兔, 苏也莉",
+            "把回忆拼好给你",
+            231_000,
+        );
+
+        assert_eq!(
+            select_recovery_match(&imported, std::slice::from_ref(&candidate))
+                .map(|track| track.source_id.as_deref()),
+            Some(Some("tx-mid-123"))
+        );
+    }
+
+    #[test]
+    fn cross_platform_match_uses_album_to_resolve_duplicate_titles() {
+        let imported = recovery_track(
+            TrackSource::Wy,
+            "3454385502",
+            "把回忆拼好给你",
+            "苏也莉、霓虹兔",
+            "把回忆拼好给你",
+            231_000,
+        );
+        let wrong_album = recovery_track(
+            TrackSource::Kw,
+            "wrong",
+            "把回忆拼好给你",
+            "苏也莉、霓虹兔",
+            "精选集",
+            231_000,
+        );
+        let correct_album = recovery_track(
+            TrackSource::Tx,
+            "correct",
+            "把回忆拼好给你",
+            "苏也莉、霓虹兔",
+            "把回忆拼好给你",
+            231_000,
+        );
+
+        let candidates = [wrong_album, correct_album.clone()];
+        assert_eq!(
+            select_recovery_match(&imported, &candidates).map(|track| track.source_id.as_deref()),
+            Some(Some("correct"))
+        );
+    }
+
+    #[test]
+    fn refuses_ambiguous_cross_platform_matches() {
+        let imported = recovery_track(
+            TrackSource::Wy,
+            "3454385502",
+            "把回忆拼好给你",
+            "苏也莉、霓虹兔",
+            "",
+            0,
+        );
+        let candidates = [
+            recovery_track(
+                TrackSource::Kw,
+                "candidate-1",
+                "把回忆拼好给你",
+                "苏也莉、霓虹兔",
+                "专辑 A",
+                0,
+            ),
+            recovery_track(
+                TrackSource::Tx,
+                "candidate-2",
+                "把回忆拼好给你",
+                "苏也莉、霓虹兔",
+                "专辑 B",
+                0,
+            ),
+        ];
+
+        assert!(select_recovery_match(&imported, &candidates).is_none());
+    }
+
+    #[test]
+    fn searches_original_platform_before_other_channels() {
+        assert_eq!(
+            ordered_search_channels(TrackSource::Wy),
+            [
+                OnlineSearchChannel::Netease,
+                OnlineSearchChannel::Kuwo,
+                OnlineSearchChannel::Kugou,
+                OnlineSearchChannel::QqMusic,
+            ]
+        );
     }
 
     #[test]

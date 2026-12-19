@@ -114,7 +114,9 @@ impl Player {
         }
         let recovered_track = self
             .track()
-            .and_then(|queued| recovered_kugou_track(queued, snapshot.current.as_ref()))
+            .and_then(|queued| {
+                playback::recovered_playback_track(queued, snapshot.current.as_ref())
+            })
             .cloned();
         let finished = snapshot.finished && snapshot.error.is_none() && !self.completed;
         self.snapshot = snapshot;
@@ -122,7 +124,7 @@ impl Player {
             let mut queue = self.queue.to_vec();
             queue[self.index] = track;
             self.queue = queue.into();
-            self.load_lyrics(self.state.settings().use_network_proxy, cx);
+            self.load_track_media(self.state.settings().use_network_proxy, cx);
         }
         if finished {
             self.completed = true;
@@ -271,21 +273,6 @@ impl Player {
     }
 }
 
-fn recovered_kugou_track<'a>(queued: &Track, playing: Option<&'a Track>) -> Option<&'a Track> {
-    let playing = playing?;
-    if crate::playback::legacy_kugou_song_id(queued).is_none()
-        || playing.source != queued.source
-        || playing.title != queued.title
-        || playing.artist != queued.artist
-        || playing.id == queued.id
-        || playing.source_id.is_none()
-        || crate::playback::legacy_kugou_song_id(playing).is_some()
-    {
-        return None;
-    }
-    Some(playing)
-}
-
 fn queue_index(
     len: usize,
     index: usize,
@@ -312,7 +299,7 @@ fn queue_index(
 
 #[cfg(test)]
 mod tests {
-    use super::{queue_index, recovered_kugou_track};
+    use super::queue_index;
     use crate::settings::PlaybackMode;
     use wcmusic_core::{Track, TrackSource};
 
@@ -360,7 +347,8 @@ mod tests {
         );
 
         assert_eq!(
-            recovered_kugou_track(&queued, Some(&playing)).map(|track| track.id.as_str()),
+            crate::playback::recovered_playback_track(&queued, Some(&playing))
+                .map(|track| track.id.as_str()),
             Some(playing.id.as_str())
         );
     }
@@ -375,6 +363,8 @@ mod tests {
             "SennaRin",
         );
 
-        assert!(recovered_kugou_track(&queued, Some(&different_song)).is_none());
+        assert!(
+            crate::playback::recovered_playback_track(&queued, Some(&different_song)).is_none()
+        );
     }
 }
