@@ -17,12 +17,24 @@ class SourceScriptParser {
     final name = _string(metadataMap?['name']) ?? field('name');
     if (name == null || name.isEmpty) throw const FormatException('脚本缺少 @name');
     final keys = <String>{};
+    final qualitiesBySource = <String, List<String>>{};
     final manifestSources = manifest?['sources'];
     if (manifestSources is List) {
       for (final source in manifestSources) {
         if (source is Map) {
           final key = _string(source['key']);
-          if (key != null) keys.add(key);
+          if (key != null) {
+            keys.add(key);
+            final rawQualities = source['qualitys'] ?? source['qualities'];
+            if (rawQualities is List) {
+              final qualities = rawQualities
+                  .whereType<String>()
+                  .map((value) => value.trim())
+                  .where((value) => value.isNotEmpty)
+                  .toList(growable: false);
+              if (qualities.isNotEmpty) qualitiesBySource[key] = qualities;
+            }
+          }
         }
       }
     }
@@ -46,6 +58,7 @@ class SourceScriptParser {
           '洛雪兼容音源',
       sourceKeys: keys.toList()..sort(),
       rawScript: rawScript,
+      qualitiesBySource: qualitiesBySource,
     );
   }
 

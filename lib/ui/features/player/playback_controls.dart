@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../../domain/models/playback_quality.dart';
 import '../../../domain/models/track.dart';
 import 'player_view_model.dart';
 
@@ -117,31 +116,39 @@ class DownloadButton extends StatelessWidget {
       );
     }
     final track = viewModel.current;
+    final qualityValues = track == null
+        ? const <String>[]
+        : viewModel.downloadQualityValues(track);
     final supportsQualitySelection =
         track != null &&
         track.source != TrackSource.local &&
         (track.sourceId?.isNotEmpty ?? false);
-    return PopupMenuButton<PlaybackQuality>(
+    return PopupMenuButton<String>(
       enabled: track != null,
       tooltip: '选择音质并下载',
       icon: const Icon(Icons.download_outlined),
-      onSelected: viewModel.downloadCurrentTrack,
+      onSelected: (value) => viewModel.downloadTrackAtQuality(
+        track!,
+        value,
+      ),
       itemBuilder: (context) => [
         if (supportsQualitySelection)
-          for (final quality in PlaybackQuality.values)
+          for (final quality in qualityValues)
             PopupMenuItem(
               value: quality,
               child: Row(
                 children: [
                   Icon(_qualityIcon(quality), size: 20),
                   const SizedBox(width: 10),
-                  Text(quality.label),
+                  Text(viewModel.downloadQualityLabel(quality)),
                 ],
               ),
             )
         else
           PopupMenuItem(
-            value: viewModel.playbackQuality,
+            value: track?.source == TrackSource.local
+                ? 'original'
+                : viewModel.playbackQuality.sourceValue,
             child: const Row(
               children: [
                 Icon(Icons.audio_file_outlined, size: 20),
@@ -154,10 +161,11 @@ class DownloadButton extends StatelessWidget {
     );
   }
 
-  IconData _qualityIcon(PlaybackQuality quality) => switch (quality) {
-    PlaybackQuality.standard => Icons.music_note_outlined,
-    PlaybackQuality.high => Icons.graphic_eq,
-    PlaybackQuality.lossless => Icons.high_quality_outlined,
+  IconData _qualityIcon(String quality) => switch (quality) {
+    '128k' => Icons.music_note_outlined,
+    '320k' => Icons.graphic_eq,
+    'flac' || 'ape' || 'wav' => Icons.high_quality_outlined,
+    _ => Icons.audio_file_outlined,
   };
 }
 

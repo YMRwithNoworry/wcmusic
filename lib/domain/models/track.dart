@@ -99,6 +99,7 @@ class SourceScript {
     required this.sourceKeys,
     required this.rawScript,
     this.isBuiltIn = false,
+    this.qualitiesBySource = const {},
   });
 
   final String id;
@@ -109,4 +110,8 @@ class SourceScript {
   final List<String> sourceKeys;
   final String rawScript;
   final bool isBuiltIn;
+  final Map<String, List<String>> qualitiesBySource;
+
+  List<String> qualitiesFor(String sourceKey) =>
+      qualitiesBySource[sourceKey] ?? const [];
 }

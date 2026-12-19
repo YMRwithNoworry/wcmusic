@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../../domain/models/track.dart';
 import '../../domain/repositories/source_repository.dart';
 import '../services/native_core_bridge.dart';
@@ -107,6 +109,9 @@ class MemorySourceRepository implements SourceRepository {
       if (!selected.sourceKeys.contains(sourceKey)) {
         throw StateError('所选音源 ${selected.name} 不支持 $sourceKey');
       }
+      if (!_supportsQuality(selected, sourceKey, quality)) {
+        throw StateError('所选音源 ${selected.name} 不支持 $quality 音质');
+      }
       final script = selected.rawScript;
       if (background && _nativeCore.isLoaded) {
         return resolveSourceUrlInBackground(
@@ -124,24 +129,67 @@ class MemorySourceRepository implements SourceRepository {
       );
     }
     final candidates = _sources
-        .where((source) => source.sourceKeys.contains(sourceKey))
+        .where(
+          (source) =>
+              source.sourceKeys.contains(sourceKey) &&
+              _supportsQuality(source, sourceKey, quality),
+        )
         .toList(growable: false);
     if (candidates.isEmpty) throw StateError('没有支持 $sourceKey 的已启用音源');
-    final script = candidates.last.rawScript;
-    if (background && _nativeCore.isLoaded) {
-      return resolveSourceUrlInBackground(
-        script: script,
-        source: sourceKey,
-        songId: sourceId,
-        quality: quality,
-      );
-    }
-    return _nativeCore.resolveSourceUrl(
-      script: script,
+    return _resolveFromCandidates(
+      candidates,
       source: sourceKey,
       songId: sourceId,
       quality: quality,
+      background: background,
     );
+  }
+
+  bool _supportsQuality(SourceScript source, String sourceKey, String quality) {
+    final qualities = source.qualitiesFor(sourceKey);
+    return qualities.isEmpty || qualities.contains(quality);
+  }
+
+  Future<String> _resolveFromCandidates(
+    List<SourceScript> candidates, {
+    required String source,
+    required String songId,
+    required String quality,
+    required bool background,
+  }) {
+    final completer = Completer<String>();
+    var remaining = candidates.length;
+    Object? lastError;
+    for (final candidate in candidates) {
+      () async {
+        try {
+          final url = background && _nativeCore.isLoaded
+              ? await resolveSourceUrlInBackground(
+                  script: candidate.rawScript,
+                  source: source,
+                  songId: songId,
+                  quality: quality,
+                )
+              : _nativeCore.resolveSourceUrl(
+                  script: candidate.rawScript,
+                  source: source,
+                  songId: songId,
+                  quality: quality,
+                );
+          if (url.trim().isEmpty) {
+            throw StateError('${candidate.name} 没有返回可下载地址');
+          }
+          if (!completer.isCompleted) completer.complete(url);
+        } on Object catch (error) {
+          lastError = error;
+          remaining -= 1;
+          if (remaining == 0 && !completer.isCompleted) {
+            completer.completeError(lastError!);
+          }
+        }
+      }();
+    }
+    return completer.future;
   }
 
   Future<void> _ensureLoaded() async {
@@ -185,6 +233,7 @@ class MemorySourceRepository implements SourceRepository {
           description: parsed.description,
           sourceKeys: parsed.sourceKeys,
           rawScript: parsed.rawScript,
+          qualitiesBySource: parsed.qualitiesBySource,
           isBuiltIn: true,
         ),
       );
@@ -212,6 +261,7 @@ class MemorySourceRepository implements SourceRepository {
     'sourceKeys': source.sourceKeys,
     'rawScript': source.rawScript,
     'isBuiltIn': source.isBuiltIn,
+    'qualitiesBySource': source.qualitiesBySource,
   };
 
   static SourceScript _decode(Map<String, dynamic> value) => SourceScript(
@@ -223,5 +273,17 @@ class MemorySourceRepository implements SourceRepository {
     sourceKeys: (value['sourceKeys'] as List).cast<String>(),
     rawScript: value['rawScript'] as String,
     isBuiltIn: value['isBuiltIn'] as bool? ?? false,
+    qualitiesBySource: _decodeQualities(value['qualitiesBySource']),
   );
+
+  static Map<String, List<String>> _decodeQualities(Object? value) {
+    if (value is! Map) return const {};
+    return {
+      for (final entry in value.entries)
+        if (entry.key is String && entry.value is List)
+          entry.key as String: (entry.value as List)
+              .whereType<String>()
+              .toList(growable: false),
+    };
+  }
 }

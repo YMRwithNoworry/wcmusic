@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../domain/models/playback_quality.dart';
 import '../../domain/models/track.dart';
 import '../features/player/player_view_model.dart';
 
@@ -22,6 +21,7 @@ Future<void> showTrackFavoriteMenu(
   final supportsQualitySelection =
       track.source != TrackSource.local &&
       (track.sourceId?.isNotEmpty ?? false);
+  final qualityValues = viewModel.downloadQualityValues(track);
   final box = context.findRenderObject() as RenderBox?;
   if (box == null) return;
   final overlay = Navigator.of(context).overlay!.context.findRenderObject() as RenderBox;
@@ -41,19 +41,18 @@ Future<void> showTrackFavoriteMenu(
     elevation: 8,
     items: [
       if (supportsQualitySelection)
-        for (final quality in PlaybackQuality.values)
-          PopupMenuItem(
-            value: '__download_${quality.name}',
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.download_outlined, size: 20),
-                const SizedBox(width: 10),
-                Text('下载 · ${quality.label}', style: const TextStyle(fontSize: 14)),
-              ],
-            ),
-          )
+        const PopupMenuItem(
+          value: '__download_menu__',
+          padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.download_outlined, size: 20),
+              SizedBox(width: 10),
+              Text('下载', style: TextStyle(fontSize: 14)),
+            ],
+          ),
+        )
       else
         const PopupMenuItem(
           value: '__download_original__',
@@ -122,16 +121,19 @@ Future<void> showTrackFavoriteMenu(
     ],
   );
   if (action == null || !context.mounted) return;
-  if (action == '__download_original__') {
-    await viewModel.downloadTrack(track);
+  if (action == '__download_menu__') {
+    final quality = await _showDownloadQualityPicker(
+      context,
+      viewModel,
+      qualityValues,
+    );
+    if (quality != null && context.mounted) {
+      await viewModel.downloadTrackAtQuality(track, quality);
+    }
     return;
   }
-  if (action.startsWith('__download_')) {
-    final qualityName = action.substring('__download_'.length);
-    final quality = PlaybackQuality.values.firstWhere(
-      (item) => item.name == qualityName,
-    );
-    await viewModel.downloadTrack(track, quality);
+  if (action == '__download_original__') {
+    await viewModel.downloadTrack(track);
     return;
   }
   if (action == '__remove__' && removableFolder != null) {
@@ -147,6 +149,50 @@ Future<void> showTrackFavoriteMenu(
   }
   await viewModel.favoriteTrack(action, track);
 }
+
+Future<String?> _showDownloadQualityPicker(
+  BuildContext context,
+  PlayerViewModel viewModel,
+  List<String> qualities,
+) {
+  return showDialog<String>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('选择下载音质'),
+      content: SizedBox(
+        width: 320,
+        child: ListView.builder(
+          shrinkWrap: true,
+          itemCount: qualities.length,
+          itemBuilder: (context, index) {
+            final quality = qualities[index];
+            return ListTile(
+              leading: Icon(_downloadQualityIcon(quality)),
+              title: Text(viewModel.downloadQualityLabel(quality)),
+              subtitle: viewModel.isAggregateSourceMode
+                  ? const Text('聚合音源将按此音质并发尝试')
+                  : Text('使用 ${viewModel.selectedSource?.name ?? '当前音源'}'),
+              onTap: () => Navigator.pop(context, quality),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+      ],
+    ),
+  );
+}
+
+IconData _downloadQualityIcon(String quality) => switch (quality) {
+  '128k' => Icons.music_note_outlined,
+  '320k' => Icons.graphic_eq,
+  'flac' || 'ape' || 'wav' => Icons.high_quality_outlined,
+  _ => Icons.audio_file_outlined,
+};
 
 Future<String?> _promptFolderName(BuildContext context) async {
   final controller = TextEditingController();

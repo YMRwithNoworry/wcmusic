@@ -155,6 +155,51 @@ class PlayerViewModel extends ChangeNotifier {
     return null;
   }
 
+  bool get isAggregateSourceMode => selectedSource == null;
+
+  List<String> downloadQualityValues(Track track) {
+    if (track.source == TrackSource.local) return const [];
+    final sourceKey = track.source.name;
+    final candidates = selectedSource == null
+        ? sources
+        : [selectedSource!];
+    final qualities = <String>{};
+    var hasUnspecifiedQualities = false;
+    for (final source in candidates) {
+      final sourceQualities = source.qualitiesFor(sourceKey);
+      if (sourceQualities.isEmpty) {
+        hasUnspecifiedQualities = true;
+      } else {
+        qualities.addAll(sourceQualities);
+      }
+    }
+    if (qualities.isEmpty || hasUnspecifiedQualities) {
+      qualities.addAll(PlaybackQuality.values.map((item) => item.sourceValue));
+    }
+    const order = ['128k', '192k', '320k', 'flac', 'ape', 'wav'];
+    final ordered = qualities.toList();
+    ordered.sort((left, right) {
+      final leftIndex = order.indexOf(left);
+      final rightIndex = order.indexOf(right);
+      if (leftIndex < 0 && rightIndex < 0) return left.compareTo(right);
+      if (leftIndex < 0) return 1;
+      if (rightIndex < 0) return -1;
+      return leftIndex.compareTo(rightIndex);
+    });
+    return ordered;
+  }
+
+  String downloadQualityLabel(String value) => switch (value) {
+    '128k' => '标准 128k',
+    '320k' => '高品 320k',
+    'flac' => '无损 flac',
+    'flac24bit' => '无损 24bit flac',
+    'hires' => 'Hi-Res',
+    'ape' => '无损 ape',
+    'wav' => '无损 wav',
+    _ => value,
+  };
+
   Set<String> get _activeSourceKeys {
     final selected = selectedSource;
     if (selected != null) return selected.sourceKeys.toSet();
@@ -654,6 +699,13 @@ class PlayerViewModel extends ChangeNotifier {
   }
 
   Future<void> downloadTrack(Track track, [PlaybackQuality? quality]) async {
+    await downloadTrackAtQuality(
+      track,
+      quality?.sourceValue ?? playbackQuality.sourceValue,
+    );
+  }
+
+  Future<void> downloadTrackAtQuality(Track track, String quality) async {
     final canResolveQuality =
         track.source != TrackSource.local &&
         (track.sourceId?.isNotEmpty ?? false);
@@ -667,26 +719,23 @@ class PlayerViewModel extends ChangeNotifier {
     downloadProgress = null;
     notifyListeners();
     try {
-      final downloadQuality = quality ?? playbackQuality;
       var downloadTrack = track;
       if (canResolveQuality) {
-        message = '正在解析 ${downloadQuality.label} 下载地址...';
+        message = '正在解析 ${downloadQualityLabel(quality)} 下载地址...';
         notifyListeners();
         final url = await sourceRepository.resolveUrl(
           track,
-          quality: downloadQuality.sourceValue,
+          quality: quality,
           background: true,
         );
         downloadTrack = track.copyWith(
           uri: url,
-          quality: '洛雪音源 · ${downloadQuality.label}',
+          quality: '洛雪音源 · ${downloadQualityLabel(quality)}',
         );
       }
       final path = await downloadService.download(
         downloadTrack,
-        fallbackExtension: downloadQuality.sourceValue == 'flac'
-            ? '.flac'
-            : '.mp3',
+        fallbackExtension: _downloadExtensionForQuality(quality),
         onProgress: (progress) {
           downloadProgress = progress;
           notifyListeners();
@@ -694,7 +743,7 @@ class PlayerViewModel extends ChangeNotifier {
       );
       message = !canResolveQuality
           ? '已下载到 $path'
-          : '${downloadQuality.label} 已下载到 $path';
+          : '${downloadQualityLabel(quality)} 已下载到 $path';
     } on Object catch (error) {
       message = '下载失败：$error';
     } finally {
@@ -703,6 +752,13 @@ class PlayerViewModel extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  String _downloadExtensionForQuality(String quality) => switch (quality) {
+    'flac' || 'flac24bit' || 'hires' => '.flac',
+    'ape' => '.ape',
+    'wav' => '.wav',
+    _ => '.mp3',
+  };
 
   Future<void> playNext() => _advance(auto: false);
 
