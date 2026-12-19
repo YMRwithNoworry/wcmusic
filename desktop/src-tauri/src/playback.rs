@@ -4,6 +4,8 @@
 //! 命令通过 channel 发过去，进度与状态放在 `Arc<Mutex<Shared>>` 里供前端轮询。
 //! 前端不直接碰播放器，只调命令 + 轮询 [`Playback::snapshot`]。
 
+use std::fs;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -121,13 +123,13 @@ impl Playback {
         scripts: Arc<[String]>,
         aggregate_sources: bool,
     ) -> Result<u64, String> {
-        if track.source == TrackSource::Local {
-            return Err("本地歌曲文件不可用".to_owned());
-        }
-        if source::source_key(track.source).is_none() {
+        if track.source != TrackSource::Local && source::source_key(track.source).is_none() {
             return Err("该歌曲暂不支持整曲解析".to_owned());
         }
-        if track.source_id.is_none() && legacy_kugou_song_id(&track).is_none() {
+        if track.source != TrackSource::Local
+            && track.source_id.is_none()
+            && legacy_kugou_song_id(&track).is_none()
+        {
             return Err("搜索结果缺少平台歌曲 ID".to_owned());
         }
         let request_id = self.request_id.wrapping_add(1);
@@ -339,6 +341,55 @@ fn start(
     if !is_current_request(shared, request_id) {
         return;
     }
+
+    if track.source == TrackSource::Local {
+        let path = local_track_path(&track.uri);
+        let result = fs::metadata(&path)
+            .map_err(|error| format!("读取本地音频失败：{error}"))
+            .and_then(|metadata| {
+                if !metadata.is_file() {
+                    return Err("本地音频路径不是文件".to_owned());
+                }
+                if metadata.len() == 0 {
+                    return Err("本地音频文件为空".to_owned());
+                }
+                fs::read(&path).map_err(|error| format!("读取本地音频失败：{error}"))
+            })
+            .and_then(|bytes| {
+                if player.is_none() {
+                    *player = Some(AudioPlayer::new()?);
+                }
+                let active = player
+                    .as_mut()
+                    .ok_or_else(|| "音频播放器初始化失败".to_owned())?;
+                let (volume, spatial, strength) = read_volume_and_spatial(shared);
+                active.set_volume(volume);
+                active.set_spatial_strength(strength);
+                active.set_spatial_audio_enabled(spatial);
+                active.play(bytes)
+            });
+        match result {
+            Ok(()) => {
+                if is_current_request(shared, request_id) {
+                    if let Some(active) = player.as_ref() {
+                        finish_start(track, active, shared);
+                    } else {
+                        fail(shared, "音频播放器初始化失败");
+                    }
+                } else if let Some(active) = player.as_mut() {
+                    active.stop();
+                }
+            }
+            Err(error) => {
+                if let Some(active) = player.as_mut() {
+                    active.stop();
+                }
+                fail(shared, &error);
+            }
+        }
+        return;
+    }
+
     let recovered_track = recover_legacy_kugou_track(track, use_proxy);
     if !is_current_request(shared, request_id) {
         return;
@@ -393,7 +444,10 @@ fn start(
                         }
                         return;
                     }
-                    let active = player.as_ref().expect("成功播放时播放器已创建");
+                    let Some(active) = player.as_ref() else {
+                        fail(shared, "音频播放器初始化失败");
+                        return;
+                    };
                     finish_start(track, active, shared);
                     return;
                 }
@@ -425,7 +479,10 @@ fn start(
                     }
                     return;
                 }
-                let active = player.as_ref().expect("成功播放时播放器已创建");
+                let Some(active) = player.as_ref() else {
+                    fail(shared, "音频播放器初始化失败");
+                    return;
+                };
                 finish_start(recovered_track, active, shared);
                 return;
             }
@@ -476,7 +533,10 @@ fn start(
                     }
                 }
             }
-            let active = player.as_mut().expect("刚创建过");
+            let Some(active) = player.as_mut() else {
+                fail(shared, "音频播放器初始化失败");
+                return;
+            };
             let (volume, spatial, strength) = read_volume_and_spatial(shared);
             active.set_volume(volume);
             active.set_spatial_strength(strength);
@@ -515,7 +575,10 @@ fn start(
                 }
                 return;
             }
-            let active = player.as_ref().expect("成功播放时播放器已创建");
+            let Some(active) = player.as_ref() else {
+                fail(shared, "音频播放器初始化失败");
+                return;
+            };
             finish_start(recovered_track, active, shared);
         }
         Ok(None) => fail(
@@ -855,6 +918,48 @@ fn finish_start(track: Track, active: &AudioPlayer, shared: &Arc<Mutex<Shared>>)
     });
 }
 
+/// 将本地歌曲的普通路径或 `file://` URI 统一转换为当前平台的路径。
+/// 洛雪备份可能保存带空格、中文和百分号编码的 URI，直接交给文件系统会导致
+/// 某些歌曲读取失败，播放器也可能在底层解码进程退出时一并关闭。
+fn local_track_path(value: &str) -> PathBuf {
+    let raw = value.strip_prefix("file://").unwrap_or(value);
+    let raw = if cfg!(windows) {
+        raw.strip_prefix('/').unwrap_or(raw).replace('/', "\\")
+    } else {
+        raw.to_owned()
+    };
+    PathBuf::from(percent_decode_path(&raw))
+}
+
+fn percent_decode_path(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let high = hex_digit(bytes[index + 1]);
+            let low = hex_digit(bytes[index + 2]);
+            if let (Some(high), Some(low)) = (high, low) {
+                decoded.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn hex_digit(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
 enum ResolveFailure {
     Cancelled,
@@ -937,7 +1042,9 @@ fn resolve_aggregate_quality(
                 Err(error) => return Err(ResolveFailure::Message(error)),
             }
         }
-        let active = player.as_mut().expect("刚创建过");
+        let Some(active) = player.as_mut() else {
+            return Err(ResolveFailure::Message("音频播放器初始化失败".to_owned()));
+        };
         let (volume, spatial, strength) = read_volume_and_spatial(shared);
         active.set_volume(volume);
         active.set_spatial_strength(strength);

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:media_kit/media_kit.dart' hide Track;
 
@@ -59,12 +60,16 @@ class PlayerService implements AudioPlayerService {
   @override
   Future<void> play(Track track) async {
     if (track.uri.isEmpty) return;
+    final resource = _playableResource(track.uri);
+    if (!_isNetworkTrack(track) && track.source == TrackSource.local) {
+      await _validateLocalFile(resource);
+    }
     _networkTrack = _isNetworkTrack(track) ? track : null;
     _retriedWithoutProxy = false;
-    await _configureNetworkPlayback();
+    if (_isNetworkTrack(track)) await _configureNetworkPlayback();
     await player.open(
       Media(
-        track.uri,
+        resource,
         httpHeaders: const {
           'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
@@ -129,6 +134,31 @@ class PlayerService implements AudioPlayerService {
   bool _isNetworkTrack(Track track) {
     final scheme = Uri.tryParse(track.uri)?.scheme.toLowerCase();
     return scheme == 'http' || scheme == 'https';
+  }
+
+  String _playableResource(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri?.scheme.toLowerCase() != 'file') return value;
+    try {
+      return File.fromUri(uri!).path;
+    } on Object catch (error) {
+      throw StateError('本地音频路径无效：$error');
+    }
+  }
+
+  Future<void> _validateLocalFile(String resource) async {
+    final file = File(resource);
+    try {
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file) {
+        throw StateError('本地音频文件不存在');
+      }
+      if (stat.size == 0) {
+        throw StateError('本地音频文件为空');
+      }
+    } on FileSystemException catch (error) {
+      throw StateError('无法读取本地音频文件：${error.message}');
+    }
   }
 
   @override
