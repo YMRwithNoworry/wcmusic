@@ -267,7 +267,7 @@ void main() {
 
     await tester.tap(find.text('曲库').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.more_horiz).first);
+    await tester.tap(find.byTooltip('更多').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('收藏到 我的收藏'));
     await tester.pumpAndSettle();
