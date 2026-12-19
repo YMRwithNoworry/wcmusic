@@ -254,16 +254,7 @@ fn track_from_lx(value: &Value) -> Option<Track> {
         "mg" => TrackSource::Mg,
         _ => TrackSource::Custom,
     };
-    let source_id = string_field(map, &["songmid", "mid", "sourceId"])
-        .or_else(|| metadata.and_then(|meta| string_field(meta, &["songId", "songmid", "mid"])))
-        .or_else(|| {
-            string_field(map, &["id"]).map(|id| {
-                id.strip_prefix(&format!("{source_key}_"))
-                    .or_else(|| id.strip_prefix(&format!("{source_key}-")))
-                    .unwrap_or(&id)
-                    .to_owned()
-            })
-        });
+    let source_id = lx_source_id(&source_key, map, metadata);
     let id = source_id
         .as_ref()
         .map(|id| format!("{source_key}-{id}"))
@@ -286,6 +277,52 @@ fn track_from_lx(value: &Value) -> Option<Track> {
         source_id,
         quality: string_field(map, &["quality"]),
     })
+}
+
+fn lx_source_id(
+    source_key: &str,
+    map: &serde_json::Map<String, Value>,
+    metadata: Option<&serde_json::Map<String, Value>>,
+) -> Option<String> {
+    let direct_id = if source_key == "kg" {
+        string_field(map, &["hash", "FileHash", "fileHash"])
+    } else {
+        string_field(map, &["songmid", "mid", "sourceId"])
+    };
+    direct_id
+        .or_else(|| metadata.and_then(|meta| lx_metadata_source_id(source_key, meta)))
+        .or_else(|| {
+            string_field(map, &["id"]).map(|id| {
+                let normalized = id
+                    .strip_prefix(&format!("{source_key}_"))
+                    .or_else(|| id.strip_prefix(&format!("{source_key}-")))
+                    .unwrap_or(&id);
+                if source_key == "kg" {
+                    normalized
+                        .rsplit_once('_')
+                        .map(|(_, hash)| hash)
+                        .filter(|hash| !hash.is_empty())
+                        .unwrap_or(normalized)
+                        .to_owned()
+                } else {
+                    normalized.to_owned()
+                }
+            })
+        })
+}
+
+fn lx_metadata_source_id(
+    source_key: &str,
+    metadata: &serde_json::Map<String, Value>,
+) -> Option<String> {
+    match source_key {
+        // 洛雪把酷狗的数字 songId 和真正用于播放/歌词查询的 hash 都放在
+        // meta 中。音源脚本使用 hash，不能把 songId 当作播放标识。
+        "kg" => string_field(metadata, &["hash", "FileHash", "fileHash"]),
+        // QQ 的 strMediaMid 是稳定的歌曲 mid，songId 是兼容字段。
+        "tx" => string_field(metadata, &["strMediaMid", "songmid", "mid", "songId"]),
+        _ => string_field(metadata, &["songId", "songmid", "mid"]),
+    }
 }
 
 fn string_field(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
@@ -391,5 +428,19 @@ mod tests {
         let legacy_import = parse_lx_backup(&compressed).unwrap();
         assert_eq!(legacy_import.playlists.len(), 1);
         assert_eq!(legacy_import.playlists[0].tracks[0].duration_ms, 257_000);
+    }
+
+    #[test]
+    fn parses_lx_kugou_tracks_with_the_hash_used_for_playback() {
+        let content = r#"{"type":"allData_v2","playList":[{"id":"default","name":"list__name_default","list":[{"id":"89233869_A940743EE51CDB70F95A2AC00D0AE551","name":"示例歌曲","singer":"示例歌手","source":"kg","interval":"03:23","meta":{"songId":89233869,"hash":"A940743EE51CDB70F95A2AC00D0AE551"}}]}]}"#;
+
+        let backup = parse_lx_music_backup(content.as_bytes()).unwrap();
+        let track = &backup.playlists[0].tracks[0];
+        assert_eq!(track.source, TrackSource::Kg);
+        assert_eq!(
+            track.source_id.as_deref(),
+            Some("A940743EE51CDB70F95A2AC00D0AE551")
+        );
+        assert_eq!(track.id, "kg-A940743EE51CDB70F95A2AC00D0AE551");
     }
 }
