@@ -21,6 +21,92 @@ abstract interface class AudioPlayerService {
   Future<void> dispose();
 }
 
+/// 让应用可以先绘制界面，再创建 MediaKit 的原生播放器。
+/// Android 冷启动时创建 Player 可能阻塞首帧，延迟服务会在引擎准备好后接管播放。
+class DeferredAudioPlayerService implements AudioPlayerService {
+  PlayerService? _delegate;
+  final _playingController = StreamController<bool>.broadcast();
+  final _positionController = StreamController<Duration>.broadcast();
+  final _durationController = StreamController<Duration>.broadcast();
+  final _volumeController = StreamController<double>.broadcast();
+  final _completedController = StreamController<void>.broadcast();
+  final _errorController = StreamController<String>.broadcast();
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+  double? _pendingVolume;
+
+  Future<void> initialize() async {
+    if (_delegate != null) return;
+    final delegate = PlayerService();
+    _delegate = delegate;
+    _subscriptions.addAll([
+      delegate.playing.listen(_playingController.add),
+      delegate.position.listen(_positionController.add),
+      delegate.duration.listen(_durationController.add),
+      delegate.volume.listen(_volumeController.add),
+      delegate.completed.listen((_) => _completedController.add(null)),
+      delegate.errors.listen(_errorController.add),
+    ]);
+    final volume = _pendingVolume;
+    if (volume != null) await delegate.setVolume(volume);
+  }
+
+  @override
+  Stream<bool> get playing => _playingController.stream;
+
+  @override
+  Stream<Duration> get position => _positionController.stream;
+
+  @override
+  Stream<Duration> get duration => _durationController.stream;
+
+  @override
+  Stream<double> get volume => _volumeController.stream;
+
+  @override
+  Stream<void> get completed => _completedController.stream;
+
+  @override
+  Stream<String> get errors => _errorController.stream;
+
+  @override
+  Future<void> play(Track track) => _delegate?.play(track) ?? Future.value();
+
+  @override
+  Future<void> toggle() => _delegate?.toggle() ?? Future.value();
+
+  @override
+  Future<void> stop() => _delegate?.stop() ?? Future.value();
+
+  @override
+  Future<void> seek(Duration position) =>
+      _delegate?.seek(position) ?? Future.value();
+
+  @override
+  Future<void> setVolume(double volume) async {
+    _pendingVolume = volume;
+    await _delegate?.setVolume(volume);
+  }
+
+  @override
+  Future<void> setSpatialAudioEnabled(bool enabled) async {
+    await _delegate?.setSpatialAudioEnabled(enabled);
+  }
+
+  @override
+  Future<void> dispose() async {
+    for (final subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    await _delegate?.dispose();
+    await _playingController.close();
+    await _positionController.close();
+    await _durationController.close();
+    await _volumeController.close();
+    await _completedController.close();
+    await _errorController.close();
+  }
+}
+
 class PlayerService implements AudioPlayerService {
   PlayerService() : player = Player() {
     _errorSubscription = player.stream.error.listen((_) {

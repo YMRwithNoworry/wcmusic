@@ -86,6 +86,18 @@ class MemorySourceRepository implements SourceRepository {
     await _persist();
   }
 
+  Future<void> refreshBuiltInSources() async {
+    await _ensureLoaded();
+    _sources.removeWhere(
+      (source) => source.id.startsWith(builtInSourceIdPrefix),
+    );
+    _addBuiltInSources();
+    if (_selectedSourceId != null &&
+        !_sources.any((source) => source.id == _selectedSourceId)) {
+      _selectedSourceId = null;
+    }
+  }
+
   @override
   Future<String> resolveUrl(
     Track track, {
@@ -200,6 +212,15 @@ class MemorySourceRepository implements SourceRepository {
     _sources
       ..clear()
       ..addAll(stored.map(_decode));
+    _addBuiltInSources();
+    if (_selectedSourceId != null &&
+        !_sources.any((source) => source.id == _selectedSourceId)) {
+      _selectedSourceId = null;
+    }
+    _loaded = true;
+  }
+
+  void _addBuiltInSources() {
     for (final entry in builtInScripts.entries) {
       final name = entry.key;
       final script = entry.value;
@@ -238,11 +259,6 @@ class MemorySourceRepository implements SourceRepository {
         ),
       );
     }
-    if (_selectedSourceId != null &&
-        !_sources.any((source) => source.id == _selectedSourceId)) {
-      _selectedSourceId = null;
-    }
-    _loaded = true;
   }
 
   Future<void> _persist() async {
@@ -281,9 +297,9 @@ class MemorySourceRepository implements SourceRepository {
     return {
       for (final entry in value.entries)
         if (entry.key is String && entry.value is List)
-          entry.key as String: (entry.value as List)
-              .whereType<String>()
-              .toList(growable: false),
+          entry.key as String: (entry.value as List).whereType<String>().toList(
+            growable: false,
+          ),
     };
   }
 }

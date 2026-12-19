@@ -227,6 +227,17 @@ class PlayerViewModel extends ChangeNotifier {
     }
   }
 
+  Future<void> reloadSources() async {
+    try {
+      sources = await sourceRepository.loadSources();
+      selectedSourceId = await sourceRepository.loadSelectedSourceId();
+      notifyListeners();
+    } on Object catch (error) {
+      message = '载入音源失败：$error';
+      notifyListeners();
+    }
+  }
+
   Future<void> refreshPlatformPlaylists() async {
     isLoadingPlatformPlaylists = true;
     platformPlaylistError = null;

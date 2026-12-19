@@ -12,78 +12,81 @@ import 'data/repositories/memory_source_repository.dart';
 import 'data/services/source_storage.dart';
 import 'data/services/online_search_service.dart';
 import 'data/services/desktop_window_service.dart';
+import 'data/services/player_service.dart';
 import 'ui/features/player/player_view_model.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   LucideIcons.forceCompileTimeTreeShaking();
   final windowService = DesktopWindowService();
-  await windowService.initialize();
-  runApp(_Startup(windowService: windowService));
+  final playerService = DeferredAudioPlayerService();
+  runApp(_Startup(windowService: windowService, playerService: playerService));
 }
 
 class _Startup extends StatefulWidget {
-  const _Startup({required this.windowService});
+  const _Startup({required this.windowService, required this.playerService});
 
   final DesktopWindowService windowService;
+  final DeferredAudioPlayerService playerService;
 
   @override
   State<_Startup> createState() => _StartupState();
 }
 
 class _StartupState extends State<_Startup> {
-  late final Future<Map<String, String>> _startup;
-  PlayerViewModel? _viewModel;
+  late final Map<String, String> _builtInSources;
+  late final MemorySourceRepository _sourceRepository;
+  late final PlayerViewModel _viewModel;
+  late final Future<void> _initialLoad;
 
   @override
   void initState() {
     super.initState();
-    final completer = Completer<Map<String, String>>();
-    _startup = completer.future;
-    // 先让 Flutter 绘制启动界面，再初始化 media_kit。Android 9 上 media_kit
-    // 可能需要等待 Activity 提供 Java VM，不能把这个等待放在 runApp 之前。
+    _builtInSources = <String, String>{};
+    _sourceRepository = MemorySourceRepository(
+      storage: FileSourceStorage(),
+      builtInScripts: _builtInSources,
+    );
+    _viewModel = PlayerViewModel(
+      musicRepository: FileMusicRepository(),
+      sourceRepository: _sourceRepository,
+      onlineSearchService: MultiSourceOnlineSearchService(),
+      windowLifecycleService: widget.windowService,
+      playerService: widget.playerService,
+    );
+    _initialLoad = _viewModel.load();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      try {
-        MediaKit.ensureInitialized();
-        completer.complete(await _loadBuiltInSources());
-      } on Object catch (error, stackTrace) {
-        completer.completeError(error, stackTrace);
-      }
+      await _finishStartup();
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<Map<String, String>>(
-      future: _startup,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const _StartupSplash();
-        }
-        if (snapshot.hasError) {
-          return _StartupError(error: snapshot.error!);
-        }
-        final builtInSources = snapshot.data ?? const <String, String>{};
-        _viewModel ??= PlayerViewModel(
-          musicRepository: FileMusicRepository(),
-          sourceRepository: MemorySourceRepository(
-            storage: FileSourceStorage(),
-            builtInScripts: builtInSources,
-          ),
-          onlineSearchService: MultiSourceOnlineSearchService(),
-          windowLifecycleService: widget.windowService,
-        )..load();
-        return ChangeNotifierProvider.value(
-          value: _viewModel!,
-          child: const WcMusicApp(),
-        );
-      },
+    return ChangeNotifierProvider.value(
+      value: _viewModel,
+      child: const WcMusicApp(),
     );
+  }
+
+  Future<void> _finishStartup() async {
+    // 先把首帧交给系统，避免 Android 冷启动时显示黑屏。
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    try {
+      await widget.windowService.initialize();
+      MediaKit.ensureInitialized();
+      await widget.playerService.initialize();
+      _builtInSources.addAll(await _loadBuiltInSources());
+      await _initialLoad;
+      await _sourceRepository.refreshBuiltInSources();
+      await _viewModel.reloadSources();
+    } on Object catch (error) {
+      debugPrint('后台启动初始化失败：$error');
+    }
   }
 
   @override
   void dispose() {
-    _viewModel?.dispose();
+    _viewModel.dispose();
     super.dispose();
   }
 }
@@ -105,41 +108,4 @@ Future<Map<String, String>> _loadBuiltInSources() async {
     }
   }
   return builtInSources;
-}
-
-class _StartupSplash extends StatelessWidget {
-  const _StartupSplash();
-
-  @override
-  Widget build(BuildContext context) {
-    return const MaterialApp(
-      debugShowCheckedModeBanner: false,
-      home: Scaffold(
-        backgroundColor: Color(0xFFF2EFE7),
-        body: Center(child: CircularProgressIndicator()),
-      ),
-    );
-  }
-}
-
-class _StartupError extends StatelessWidget {
-  const _StartupError({required this.error});
-
-  final Object error;
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      home: Scaffold(
-        backgroundColor: const Color(0xFFF2EFE7),
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text('启动失败：$error'),
-          ),
-        ),
-      ),
-    );
-  }
 }
