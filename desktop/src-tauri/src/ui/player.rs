@@ -112,8 +112,18 @@ impl Player {
         if snapshot.request_id != self.request_id || snapshot == self.snapshot {
             return;
         }
+        let recovered_track = self
+            .track()
+            .and_then(|queued| recovered_kugou_track(queued, snapshot.current.as_ref()))
+            .cloned();
         let finished = snapshot.finished && snapshot.error.is_none() && !self.completed;
         self.snapshot = snapshot;
+        if let Some(track) = recovered_track {
+            let mut queue = self.queue.to_vec();
+            queue[self.index] = track;
+            self.queue = queue.into();
+            self.load_lyrics(self.state.settings().use_network_proxy, cx);
+        }
         if finished {
             self.completed = true;
             self.advance(false, true, cx);
@@ -261,6 +271,21 @@ impl Player {
     }
 }
 
+fn recovered_kugou_track<'a>(queued: &Track, playing: Option<&'a Track>) -> Option<&'a Track> {
+    let playing = playing?;
+    if crate::playback::legacy_kugou_song_id(queued).is_none()
+        || playing.source != queued.source
+        || playing.title != queued.title
+        || playing.artist != queued.artist
+        || playing.id == queued.id
+        || playing.source_id.is_none()
+        || crate::playback::legacy_kugou_song_id(playing).is_some()
+    {
+        return None;
+    }
+    Some(playing)
+}
+
 fn queue_index(
     len: usize,
     index: usize,
@@ -287,8 +312,17 @@ fn queue_index(
 
 #[cfg(test)]
 mod tests {
-    use super::queue_index;
+    use super::{queue_index, recovered_kugou_track};
     use crate::settings::PlaybackMode;
+    use wcmusic_core::{Track, TrackSource};
+
+    fn kugou_track(id: &str, source_id: &str, title: &str, artist: &str) -> Track {
+        let mut track = Track::local(id, title, "");
+        track.source = TrackSource::Kg;
+        track.source_id = Some(source_id.to_owned());
+        track.artist = artist.to_owned();
+        track
+    }
 
     #[test]
     fn queue_respects_completion_and_transport_boundaries() {
@@ -313,5 +347,34 @@ mod tests {
             queue_index(2, 0, PlaybackMode::Shuffle, false, true),
             Some(1)
         );
+    }
+
+    #[test]
+    fn reloads_lyrics_after_legacy_kugou_id_is_recovered() {
+        let queued = kugou_track("kg-184624900", "184624900", "IVORY TOWER", "SennaRin");
+        let playing = kugou_track(
+            "kg-73BFA06BB0D52FAC8F8FBCC40F10D854",
+            "73BFA06BB0D52FAC8F8FBCC40F10D854",
+            "IVORY TOWER",
+            "SennaRin",
+        );
+
+        assert_eq!(
+            recovered_kugou_track(&queued, Some(&playing)).map(|track| track.id.as_str()),
+            Some(playing.id.as_str())
+        );
+    }
+
+    #[test]
+    fn ignores_playback_tracks_that_do_not_match_the_queued_song() {
+        let queued = kugou_track("kg-184624900", "184624900", "IVORY TOWER", "SennaRin");
+        let different_song = kugou_track(
+            "kg-73BFA06BB0D52FAC8F8FBCC40F10D854",
+            "73BFA06BB0D52FAC8F8FBCC40F10D854",
+            "Different song",
+            "SennaRin",
+        );
+
+        assert!(recovered_kugou_track(&queued, Some(&different_song)).is_none());
     }
 }

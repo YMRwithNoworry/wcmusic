@@ -491,7 +491,7 @@ fn recover_legacy_kugou_track(track: Track, use_proxy: bool) -> Result<Track, St
     Ok(recovered)
 }
 
-fn legacy_kugou_song_id(track: &Track) -> Option<&str> {
+pub(crate) fn legacy_kugou_song_id(track: &Track) -> Option<&str> {
     if track.source != TrackSource::Kg {
         return None;
     }
