@@ -2851,6 +2851,32 @@ impl Desktop {
                 .any(|saved| saved.matches(&self.favorite_folder, track))
         });
 
+        let favorite_menu_owner = cx.weak_entity();
+        let favorite_menu = current.cloned().map(|track| {
+            self.folders
+                .iter()
+                .cloned()
+                .fold(Menu::new(), |menu, folder| {
+                    let saved = self
+                        .settings
+                        .saved_tracks
+                        .iter()
+                        .any(|item| item.matches(&folder, &track));
+                    let label = if saved {
+                        format!("✓ {folder}")
+                    } else {
+                        format!("收藏到 {folder}")
+                    };
+                    let desktop = favorite_menu_owner.clone();
+                    let saved_track = track.clone();
+                    menu.item(MenuItem::new(label).on_click(move |_, cx| {
+                        let _ = desktop.update(cx, |this, cx| {
+                            this.toggle_track_in_folder(folder.clone(), saved_track.clone(), cx);
+                        });
+                    }))
+                })
+        });
+
         let mute = cx.weak_entity();
         let lower = mute.clone();
         let raise = mute.clone();
@@ -3035,34 +3061,35 @@ impl Desktop {
                             .child(format_time(duration)),
                     ),
             )
-            .child(
+            .child({
+                let mut favorite_button = Button::new("player-favorite")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Heart)
+                    .tooltip(if favorite {
+                        "选择收藏文件夹（当前已收藏）"
+                    } else {
+                        "选择收藏文件夹"
+                    })
+                    .disabled(current.is_none())
+                    .when(favorite, |button| {
+                        button.filled_icon().custom(
+                            ButtonStyle::new(cx)
+                                .color(transparent_black())
+                                .foreground(cx.theme().colors.danger)
+                                .hover(cx.theme().colors.selection)
+                                .active(cx.theme().colors.selection),
+                        )
+                    });
+                if let Some(menu) = favorite_menu {
+                    favorite_button = favorite_button.menu(menu);
+                }
+
                 h_flex()
                     .items_center()
                     .gap_1()
                     .flex_shrink_0()
-                    .child(
-                        Button::new("player-favorite")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Heart)
-                            .tooltip(if favorite { "取消收藏" } else { "收藏" })
-                            .disabled(current.is_none())
-                            .when(favorite, |button| {
-                                button.filled_icon().custom(
-                                    ButtonStyle::new(cx)
-                                        .color(transparent_black())
-                                        .foreground(cx.theme().colors.danger)
-                                        .hover(cx.theme().colors.selection)
-                                        .active(cx.theme().colors.selection),
-                                )
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let track = this.player.read(cx).snapshot.current.clone();
-                                if let Some(track) = track {
-                                    this.toggle_track(track, cx);
-                                }
-                            })),
-                    )
+                    .child(favorite_button)
                     .child(
                         Button::new("lyrics-window")
                             .ghost()
@@ -3156,8 +3183,8 @@ impl Desktop {
                                 this.player
                                     .update(cx, |player, cx| player.advance(false, false, cx));
                             })),
-                    ),
-            )
+                    )
+            })
     }
     fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.page == Page::NowPlaying && self.selected_playlist.is_none() {
