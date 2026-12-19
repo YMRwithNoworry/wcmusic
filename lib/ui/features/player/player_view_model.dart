@@ -138,6 +138,7 @@ class PlayerViewModel extends ChangeNotifier {
   int _searchGeneration = 0;
   int _lyricGeneration = 0;
   int _playGeneration = 0;
+  bool _disposed = false;
   StreamSubscription<bool>? _playingSubscription;
   StreamSubscription<Duration>? _positionSubscription;
   StreamSubscription<Duration>? _durationSubscription;
@@ -160,9 +161,7 @@ class PlayerViewModel extends ChangeNotifier {
   List<String> downloadQualityValues(Track track) {
     if (track.source == TrackSource.local) return const [];
     final sourceKey = track.source.name;
-    final candidates = selectedSource == null
-        ? sources
-        : [selectedSource!];
+    final candidates = selectedSource == null ? sources : [selectedSource!];
     final qualities = <String>{};
     var hasUnspecifiedQualities = false;
     for (final source in candidates) {
@@ -561,6 +560,7 @@ class PlayerViewModel extends ChangeNotifier {
     duration = track.duration;
     message = null;
     notifyListeners();
+    unawaited(_loadLyrics(track));
     unawaited(playerService.stop());
 
     var playbackTrack = track;
@@ -641,7 +641,6 @@ class PlayerViewModel extends ChangeNotifier {
         isPlaying = true;
         current = finalTrack;
         message = null;
-        if (floatingLyricsEnabled) unawaited(_loadLyrics(finalTrack));
       } on Object catch (error) {
         if (generation != _playGeneration) return;
         message = '播放失败：$error';
@@ -978,17 +977,22 @@ class PlayerViewModel extends ChangeNotifier {
         nextLine: '',
       );
     }
+    if (_disposed) return;
     notifyListeners();
   }
 
   void _syncLyrics(Duration value) {
-    if (!floatingLyricsEnabled || lyrics.isEmpty) return;
+    if (lyrics.isEmpty) {
+      currentLyricIndex = -1;
+      return;
+    }
     var nextIndex = -1;
     for (var index = 0; index < lyrics.length; index++) {
       if (lyrics[index].time > value) break;
       nextIndex = index;
     }
     currentLyricIndex = nextIndex;
+    if (!floatingLyricsEnabled) return;
     final track = current;
     if (track == null) return;
     String displayText(LyricLine line) {
@@ -999,6 +1003,7 @@ class PlayerViewModel extends ChangeNotifier {
           ? translation
           : line.text;
     }
+
     final currentLine = nextIndex < 0
         ? track.title
         : displayText(lyrics[nextIndex]);
@@ -1199,6 +1204,7 @@ class PlayerViewModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _lyricGeneration++;
     unawaited(_playingSubscription?.cancel());
     unawaited(_positionSubscription?.cancel());

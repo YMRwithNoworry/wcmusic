@@ -2,9 +2,11 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
+import '../../../domain/models/lyric_line.dart';
 import '../../../domain/models/track.dart';
 import '../../core/breathing_widget.dart';
 import '../../core/organic_artwork.dart';
@@ -85,132 +87,354 @@ class _FocusedPlayer extends StatelessWidget {
     final viewModel = context.watch<PlayerViewModel>();
     return LayoutBuilder(
       builder: (context, constraints) {
-        final widthBound = (constraints.maxWidth - 48).clamp(260.0, 560.0);
-        final heightBound = (constraints.maxHeight - 310).clamp(240.0, 560.0);
+        final widthBound = (constraints.maxWidth - 48).clamp(220.0, 560.0);
+        final heightBound = (constraints.maxHeight - 300).clamp(200.0, 560.0);
         final artworkSize = math.min(widthBound, heightBound);
-        return Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 64, 24, 32),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
-              child: Column(
-                children: [
-                  BreathingWidget(
-                    enabled: viewModel.isPlaying,
-                    duration: const Duration(seconds: 5),
-                    scaleAmplitude: 0.015,
-                    opacityAmplitude: 0.03,
-                    child: Hero(
-                      tag: 'art-${track.id}',
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: .36),
-                              blurRadius: 42,
-                              offset: const Offset(0, 20),
-                            ),
-                            BoxShadow(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .primary
-                                  .withValues(alpha: .12),
-                              blurRadius: 64,
-                              spreadRadius: 8,
-                            ),
-                          ],
-                        ),
-                        child: track.artworkUri == null ||
-                                track.artworkUri!.isEmpty
-                            ? OrganicArtwork(
-                                seed: track.id,
-                                size: artworkSize,
-                                playing: viewModel.isPlaying,
-                              )
-                            : RemoteArtwork(
-                                url: track.artworkUri!,
-                                seed: track.id,
-                              ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 28),
-                  Text(
-                    track.title,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    track.artist,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      color: Colors.white.withValues(alpha: .76),
-                    ),
-                  ),
-                  const SizedBox(height: 22),
-                  const PlaybackProgress(),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const PlaybackModeButton(),
-                      const SizedBox(width: 12),
-                      SpringButton(
-                        onTap: viewModel.playPrevious,
-                        child: IconButton(
-                          onPressed: null,
-                          icon: const Icon(LucideIcons.skipBack, size: 34),
-                          tooltip: '上一首',
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      BreathingWidget(
-                        enabled: viewModel.isPlaying,
-                        scaleAmplitude: 0.08,
-                        child: SpringButton(
-                          onTap: viewModel.togglePlayback,
-                          child: IconButton.filled(
-                            iconSize: 34,
-                            onPressed: null,
-                            icon: Icon(
-                              viewModel.isPlaying
-                                  ? LucideIcons.pause
-                                  : LucideIcons.play,
-                            ),
-                            tooltip: viewModel.isPlaying ? '暂停' : '播放',
+        final artworkAndControls = SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 18, 12, 24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: Column(
+              children: [
+                BreathingWidget(
+                  enabled: viewModel.isPlaying,
+                  duration: const Duration(seconds: 5),
+                  scaleAmplitude: 0.015,
+                  opacityAmplitude: 0.03,
+                  child: Hero(
+                    tag: 'art-${track.id}',
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: .36),
+                            blurRadius: 42,
+                            offset: const Offset(0, 20),
                           ),
-                        ),
+                        ],
                       ),
-                      const SizedBox(width: 12),
-                      SpringButton(
-                        onTap: viewModel.playNext,
-                        child: IconButton(
-                          onPressed: null,
-                          icon: const Icon(LucideIcons.skipForward, size: 34),
-                          tooltip: '下一首',
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      const FloatingLyricsButton(),
-                      const SizedBox(width: 6),
-                      const DownloadButton(),
-                    ],
+                      child:
+                          track.artworkUri == null || track.artworkUri!.isEmpty
+                          ? OrganicArtwork(
+                              seed: track.id,
+                              size: artworkSize,
+                              playing: viewModel.isPlaying,
+                            )
+                          : RemoteArtwork(
+                              url: track.artworkUri!,
+                              seed: track.id,
+                            ),
+                    ),
                   ),
-                  const SizedBox(height: 12),
-                  const SizedBox(width: 320, child: VolumeControl()),
-                ],
-              ),
+                ),
+                const SizedBox(height: 22),
+                Text(
+                  track.title,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${track.artist} · ${track.album}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: Colors.white.withValues(alpha: .76),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const PlaybackProgress(),
+                const SizedBox(height: 8),
+                _PlaybackActions(viewModel: viewModel),
+                const SizedBox(height: 8),
+                const SizedBox(width: 320, child: VolumeControl()),
+              ],
             ),
           ),
         );
+        if (constraints.maxWidth < 760) {
+          return Column(
+            children: [
+              SizedBox(
+                height: constraints.maxHeight * .54,
+                child: artworkAndControls,
+              ),
+              const Expanded(child: _LyricsPanel()),
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              width: math.min(500, constraints.maxWidth * .47),
+              child: artworkAndControls,
+            ),
+            const SizedBox(width: 12),
+            const Expanded(child: _LyricsPanel()),
+          ],
+        );
       },
+    );
+  }
+}
+
+class _PlaybackActions extends StatelessWidget {
+  const _PlaybackActions({required this.viewModel});
+
+  final PlayerViewModel viewModel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        const PlaybackModeButton(),
+        const SizedBox(width: 8),
+        SpringButton(
+          onTap: viewModel.playPrevious,
+          child: IconButton(
+            onPressed: null,
+            icon: const Icon(LucideIcons.skipBack, size: 30),
+            tooltip: '上一首',
+          ),
+        ),
+        const SizedBox(width: 8),
+        BreathingWidget(
+          enabled: viewModel.isPlaying,
+          scaleAmplitude: .08,
+          child: SpringButton(
+            onTap: viewModel.togglePlayback,
+            child: IconButton.filled(
+              iconSize: 32,
+              onPressed: null,
+              icon: Icon(
+                viewModel.isPlaying ? LucideIcons.pause : LucideIcons.play,
+              ),
+              tooltip: viewModel.isPlaying ? '暂停' : '播放',
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        SpringButton(
+          onTap: viewModel.playNext,
+          child: IconButton(
+            onPressed: null,
+            icon: const Icon(LucideIcons.skipForward, size: 30),
+            tooltip: '下一首',
+          ),
+        ),
+        const SizedBox(width: 8),
+        const FloatingLyricsButton(),
+        const DownloadButton(),
+      ],
+    );
+  }
+}
+
+class _LyricsPanel extends StatefulWidget {
+  const _LyricsPanel();
+
+  @override
+  State<_LyricsPanel> createState() => _LyricsPanelState();
+}
+
+class _LyricsPanelState extends State<_LyricsPanel> {
+  final ScrollController _controller = ScrollController();
+  bool _followPlayback = true;
+  int _lastIndex = -1;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _follow(int index) {
+    if (!_followPlayback || index < 0 || index == _lastIndex) return;
+    _lastIndex = index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_controller.hasClients) return;
+      final target =
+          (index * 66.0 - _controller.position.viewportDimension * .42).clamp(
+            0.0,
+            _controller.position.maxScrollExtent,
+          );
+      _controller.animateTo(
+        target,
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final viewModel = context.watch<PlayerViewModel>();
+    final lines = viewModel.lyrics;
+    _follow(viewModel.currentLyricIndex);
+    if (lines.isEmpty) {
+      return Center(
+        child: Text(
+          viewModel.message?.contains('歌词') ?? false
+              ? viewModel.message!
+              : '正在加载歌词…',
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+            color: Colors.white.withValues(alpha: .64),
+          ),
+        ),
+      );
+    }
+    return NotificationListener<UserScrollNotification>(
+      onNotification: (notification) {
+        if (notification.direction != ScrollDirection.idle) {
+          _followPlayback = false;
+        }
+        return false;
+      },
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: .18),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: Colors.white.withValues(alpha: .08)),
+        ),
+        child: Stack(
+          children: [
+            ListView.builder(
+              controller: _controller,
+              padding: const EdgeInsets.fromLTRB(18, 24, 18, 100),
+              itemCount: lines.length,
+              itemBuilder: (context, index) => _LyricRow(
+                line: lines[index],
+                active: index == viewModel.currentLyricIndex,
+                progress: _lineProgress(viewModel, index),
+                onTap: () =>
+                    viewModel.seek(lines[index].time.inMilliseconds.toDouble()),
+              ),
+            ),
+            if (!_followPlayback)
+              Positioned(
+                right: 14,
+                bottom: 14,
+                child: FloatingActionButton.small(
+                  onPressed: () {
+                    setState(() => _followPlayback = true);
+                    _lastIndex = -1;
+                    _follow(viewModel.currentLyricIndex);
+                  },
+                  tooltip: '跟随播放进度',
+                  child: const Icon(LucideIcons.locateFixed),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  double _lineProgress(PlayerViewModel viewModel, int index) {
+    if (index != viewModel.currentLyricIndex) {
+      return index < viewModel.currentLyricIndex ? 1 : 0;
+    }
+    final line = viewModel.lyrics[index];
+    final next = index + 1 < viewModel.lyrics.length
+        ? viewModel.lyrics[index + 1].time
+        : viewModel.playbackDuration;
+    final span = next - line.time;
+    if (span.inMilliseconds <= 0) return 1;
+    return ((viewModel.position - line.time).inMilliseconds /
+            span.inMilliseconds)
+        .clamp(0.0, 1.0);
+  }
+}
+
+class _LyricRow extends StatelessWidget {
+  const _LyricRow({
+    required this.line,
+    required this.active,
+    required this.progress,
+    required this.onTap,
+  });
+
+  final LyricLine line;
+  final bool active;
+  final double progress;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
+    final style = Theme.of(context).textTheme.titleMedium?.copyWith(
+      height: 1.35,
+      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+      color: Colors.white.withValues(alpha: active ? .94 : .48),
+    );
+    final translation = line.translation?.trim();
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _KaraokeText(
+              text: line.text,
+              style: style,
+              color: primary,
+              progress: active ? progress : (progress > 0 ? 1 : 0),
+            ),
+            if (translation != null && translation.isNotEmpty) ...[
+              const SizedBox(height: 3),
+              Text(
+                translation,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  height: 1.3,
+                  color: Colors.white.withValues(alpha: active ? .62 : .34),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _KaraokeText extends StatelessWidget {
+  const _KaraokeText({
+    required this.text,
+    required this.style,
+    required this.color,
+    required this.progress,
+  });
+
+  final String text;
+  final TextStyle? style;
+  final Color color;
+  final double progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = progress.clamp(0.0, 1.0);
+    if (value <= 0 || value >= 1) {
+      return Text(
+        text,
+        style: style?.copyWith(color: value >= 1 ? color : style?.color),
+      );
+    }
+    return ShaderMask(
+      blendMode: BlendMode.srcIn,
+      shaderCallback: (bounds) => LinearGradient(
+        colors: [color, color, style?.color ?? Colors.white],
+        stops: [0, value, (value + .012).clamp(0.0, 1.0)],
+      ).createShader(bounds),
+      child: Text(text, style: style?.copyWith(color: Colors.white)),
     );
   }
 }
@@ -276,7 +500,8 @@ class _DynamicArtworkBackdropState extends State<_DynamicArtworkBackdrop>
           );
         },
         child: SizedBox.expand(
-          child: widget.track.artworkUri == null ||
+          child:
+              widget.track.artworkUri == null ||
                   widget.track.artworkUri!.isEmpty
               ? OrganicArtwork(
                   seed: widget.track.id,
