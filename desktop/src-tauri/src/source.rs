@@ -8,44 +8,15 @@ use wcmusic_core::{
     SourceEnvironment, TrackSource, resolve_source_url_with_proxy, validate_source_script,
 };
 
-/// 内置音源（应用内置的同一份脚本）。
+/// 默认内置音源。它与下面两个脚本一起组成“内部音乐”。
 pub fn built_in_script() -> &'static str {
-    include_str!("../../../assets/sources/yuxi_final_source.js")
+    include_str!("../../../assets/sources/v261219/优质/三音源融合V9.9.9.js")
 }
 
-/// 额外打包的洛雪音源；播放时与原内置脚本一起参与“内部音乐”聚合。
-const BUNDLED_SOURCES: [&str; 29] = [
-    include_str!("../../../assets/sources/v261202/一般/非常刀 v5.js"),
-    include_str!("../../../assets/sources/v261202/一般/幻音音源 v3.js"),
-    include_str!("../../../assets/sources/v261202/一般/杰翔聚合音源V2.3.0（QQ用不了）.js"),
-    include_str!("../../../assets/sources/v261202/一般/聚合API接口 (CF) v3.js"),
-    include_str!("../../../assets/sources/v261202/一般/念心音源 v1.0.2.js"),
-    include_str!(
-        "../../../assets/sources/v261202/一般/轻量音源_多源并行（酷我哇网易云无损+其他mp3）.js"
-    ),
-    include_str!("../../../assets/sources/v261202/一般/全豆要-聚合音源-V4.1（酷狗挂了）.js"),
-    include_str!("../../../assets/sources/v261202/一般/收集の聚合接口.js"),
-    include_str!("../../../assets/sources/v261202/一般/溯音音源_v1.js"),
-    include_str!("../../../assets/sources/v261202/一般/统一音乐源.js"),
-    include_str!("../../../assets/sources/v261202/一般/稳定版音源 v1.0.3.js"),
-    include_str!("../../../assets/sources/v261202/一般/西瓜聚合.js"),
-    include_str!("../../../assets/sources/v261202/一般/屿溪终章修复V1.js"),
-    include_str!("../../../assets/sources/v261202/一般/aya音源v1.0.2（QQ无法下载）.js"),
-    include_str!("../../../assets/sources/v261202/一般/fish-music1.9.0.js"),
-    include_str!("../../../assets/sources/v261202/一般/gdstudio音乐源 v1.0.1（仅支持网易）.js"),
-    include_str!("../../../assets/sources/v261202/一般/Huibq v1.2.0.js"),
-    include_str!("../../../assets/sources/v261202/一般/HYWmusic_公益版V1.2.0.js"),
-    include_str!("../../../assets/sources/v261202/一般/lx-玉宁熙1.2.5.js"),
-    include_str!("../../../assets/sources/v261202/一般/stellarwave-v0.0.14.js"),
-    include_str!("../../../assets/sources/v261202/一般/stellarwave-v4.0.2.js"),
-    include_str!("../../../assets/sources/v261202/优质/安妮独家音源 v5.js"),
-    include_str!("../../../assets/sources/v261202/优质/独家音源-v8.js"),
-    include_str!("../../../assets/sources/v261202/优质/回避聚合V0.0.1.js"),
-    include_str!("../../../assets/sources/v261202/优质/裤佬SVIP音源(二改整合版) v3.1.0.js"),
-    include_str!("../../../assets/sources/v261202/优质/墨澜音乐源v2.4.0.js"),
-    include_str!("../../../assets/sources/v261202/优质/栖弦Dev1.1.2蛊.js"),
-    include_str!("../../../assets/sources/v261202/优质/星海音乐源 v3.2.22.js"),
-    include_str!("../../../assets/sources/v261202/优质/HelloWorld音源(中秋快乐).js"),
+/// 另外两个随程序打包的音源；三者共同组成“内部音乐”。
+const BUNDLED_SOURCES: [&str; 2] = [
+    include_str!("../../../assets/sources/v261219/优质/星海音乐源 v3.2.23.js"),
+    include_str!("../../../assets/sources/v261219/优质/独家音源-v9.js"),
 ];
 
 /// 平台代号：只有这四个平台能解析整曲地址。
@@ -84,7 +55,7 @@ pub fn resolve_url(
 /// 音源的稳定标识。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SourceId {
-    /// 原有的屿溪默认音源。
+    /// 默认内置音源。
     #[default]
     Default,
     /// 已导入的脚本。
@@ -278,7 +249,7 @@ impl SourceStore {
 
     /// 根据当前选择生成播放脚本快照及是否并发聚合。
     ///
-    /// 选择“内部音乐”时只聚合随软件打包的脚本。全局聚合开关会额外纳入导入音源。
+    /// 选择“内部音乐”时只聚合随软件打包的三个脚本。全局聚合开关会额外纳入导入音源。
     pub fn playback_sources(&self, aggregate_sources: bool) -> (Vec<String>, bool) {
         if aggregate_sources {
             return (self.scripts(), true);
@@ -497,14 +468,16 @@ mod tests {
         let (scripts, aggregate) = store.playback_sources(false);
         let list = store.list();
 
-        assert_eq!(BUNDLED_SOURCES.len(), 29);
+        assert_eq!(BUNDLED_SOURCES.len(), 2);
         assert_eq!(list.len(), 1);
         assert!(aggregate);
-        assert_eq!(scripts.len(), 30);
+        assert_eq!(scripts.len(), 3);
 
-        for script in BUNDLED_SOURCES {
+        for (index, script) in scripts.iter().enumerate() {
             assert!(!script.is_empty(), "bundled script should be embedded");
-            assert!(scripts.iter().any(|candidate| candidate == script));
+            validate_source_script(script, SourceEnvironment::Desktop).unwrap_or_else(|error| {
+                panic!("bundled script {index} should pass validation: {error}")
+            });
         }
     }
 
@@ -518,7 +491,7 @@ mod tests {
         store.select(SourceId::Default).expect("选择内部音乐");
         let (scripts, aggregate) = store.playback_sources(false);
         assert!(aggregate);
-        assert_eq!(scripts.len(), 30);
+        assert_eq!(scripts.len(), 3);
 
         store.select(imported.id).expect("选择导入音源");
         let (scripts, aggregate) = store.playback_sources(false);
@@ -535,7 +508,7 @@ mod tests {
 
         let (scripts, aggregate) = store.playback_sources(true);
         assert!(aggregate);
-        assert_eq!(scripts.len(), 31);
+        assert_eq!(scripts.len(), 4);
     }
 
     #[test]

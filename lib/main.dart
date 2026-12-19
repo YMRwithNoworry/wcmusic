@@ -18,18 +18,12 @@ Future<void> main() async {
   await windowService.initialize();
   final builtInSources = <String, String>{};
   for (final asset in [
-    'yuxi_final_source.js',
-    'HelloWorld音源(中秋快乐).js',
-    'HYWmusic_公益版V1.2.0.js',
-    '安妮独家音源 v5.js',
-    '独家音源-v7.js',
-    '回避聚合V0.0.1.js',
-    '裤佬SVIP音源(二改整合版) v3.0.0.js',
-    '墨澜音乐源v2.3.5.js',
-    '星海音乐源 v2.3.17.js',
+    'v261219/优质/三音源融合V9.9.9.js',
+    'v261219/优质/星海音乐源 v3.2.23.js',
+    'v261219/优质/独家音源-v9.js',
   ]) {
     final script = await rootBundle.loadString('assets/sources/$asset');
-    final name = asset.replaceFirst(RegExp(r'\.js$'), '');
+    final name = asset.split('/').last.replaceFirst(RegExp(r'\.js$'), '');
     builtInSources[name] = script;
   }
   runApp(

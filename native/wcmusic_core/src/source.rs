@@ -606,7 +606,9 @@ new Promise((resolve) => {{
 
     #[test]
     fn validates_bundled_source_on_mobile() {
-        let script = include_str!("../../../assets/sources/yuxi_final_source.js");
+        let script = include_str!(
+            "../../../assets/sources/v261219/优质/三音源融合V9.9.9.js"
+        );
         let manifest = validate_source_script(script, SourceEnvironment::Mobile).unwrap();
         assert!(
             manifest.sources.len() >= 5,

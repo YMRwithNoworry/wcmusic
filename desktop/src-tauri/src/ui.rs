@@ -2120,7 +2120,7 @@ impl Desktop {
                             .label(if self.busy {
                                 "正在导入…"
                             } else {
-                                "导入 JavaScript 音源…"
+                                "导入音源…"
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.import_source(cx))),
                     )

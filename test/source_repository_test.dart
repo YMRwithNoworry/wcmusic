@@ -188,7 +188,9 @@ void main() {
 
   testWidgets('packages the built-in Paojiao source asset', (tester) async {
     final script = await tester.runAsync(
-      () => rootBundle.loadString('assets/sources/yuxi_final_source.js'),
+      () => rootBundle.loadString(
+        'assets/sources/v261219/优质/三音源融合V9.9.9.js',
+      ),
     );
     if (script == null) throw StateError('无法加载内置音源脚本');
     final repository = MemorySourceRepository(
