@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::Engine as _;
+use flate2::read::ZlibDecoder;
 use regex::Regex;
 use serde_json::Value;
 
@@ -715,13 +716,34 @@ fn load_kugou(source_id: &str, use_proxy: bool) -> Result<Vec<LyricLine>, String
             ("client", "pc"),
             ("id", &id),
             ("accesskey", &access_key),
-            ("fmt", "lrc"),
+            // 酷狗的逐行翻译只随 KRC 返回，LRC 的 trans_content 在不少歌曲上为空。
+            ("fmt", "krc"),
             ("charset", "utf8"),
         ],
         "https://www.kugou.com/",
         use_proxy,
-    )?;
-    parse_kugou_lyrics(&download)
+    );
+
+    match download.and_then(|value| parse_kugou_lyrics(&value)) {
+        Ok(lines) if !lines.is_empty() => Ok(lines),
+        Ok(_) | Err(_) => {
+            // 旧歌曲或接口降级时仍尝试普通 LRC，兼容 trans_content 字段。
+            let download = get_json(
+                "https://lyrics.kugou.com/download",
+                &[
+                    ("ver", "1"),
+                    ("client", "pc"),
+                    ("id", &id),
+                    ("accesskey", &access_key),
+                    ("fmt", "lrc"),
+                    ("charset", "utf8"),
+                ],
+                "https://www.kugou.com/",
+                use_proxy,
+            )?;
+            parse_kugou_lyrics(&download)
+        }
+    }
 }
 
 fn parse_kugou_lyrics(download: &Value) -> Result<Vec<LyricLine>, String> {
@@ -731,6 +753,13 @@ fn parse_kugou_lyrics(download: &Value) -> Result<Vec<LyricLine>, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(content)
         .map_err(|error| format!("酷狗歌词解码失败：{error}"))?;
+
+    // KRC 以 `krc1`/`krc18` 开头，正文经过固定 XOR 后再用 zlib 压缩。
+    // 翻译轨道位于解压文本的 `[language:<base64 JSON>]` 标签中。
+    if bytes.starts_with(b"krc1") {
+        return parse_kugou_krc(&bytes);
+    }
+
     let lyrics = String::from_utf8_lossy(&bytes);
     let translation = text(download.get("trans_content"))
         .and_then(|content| {
@@ -741,6 +770,120 @@ fn parse_kugou_lyrics(download: &Value) -> Result<Vec<LyricLine>, String> {
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default();
     Ok(parse_lrc_with_translation(&lyrics, &translation))
+}
+
+const KUGOU_KRC_KEY: [u8; 16] = [
+    0x40, 0x47, 0x61, 0x77, 0x5E, 0x32, 0x74, 0x47, 0x51, 0x36, 0x31, 0x2D, 0xCE, 0xD2, 0x6E, 0x69,
+];
+
+fn parse_kugou_krc(bytes: &[u8]) -> Result<Vec<LyricLine>, String> {
+    if bytes.len() <= 4 {
+        return Err("酷狗 KRC 内容为空".to_owned());
+    }
+
+    let mut compressed = bytes[4..].to_vec();
+    for (index, byte) in compressed.iter_mut().enumerate() {
+        *byte ^= KUGOU_KRC_KEY[index % KUGOU_KRC_KEY.len()];
+    }
+
+    let mut decoder = ZlibDecoder::new(compressed.as_slice());
+    let mut plain = Vec::new();
+    decoder
+        .read_to_end(&mut plain)
+        .map_err(|error| format!("酷狗 KRC 解压失败：{error}"))?;
+    let plain = String::from_utf8_lossy(&plain);
+
+    parse_kugou_krc_text(&plain)
+}
+
+fn parse_kugou_krc_text(content: &str) -> Result<Vec<LyricLine>, String> {
+    static WORD_TAG: OnceLock<Regex> = OnceLock::new();
+    let word_tag = WORD_TAG.get_or_init(|| {
+        Regex::new(r"(?:\[\d+,\d+\])?<\d+,\d+,\d+>").expect("valid Kugou KRC word tag regex")
+    });
+
+    let mut raw_lines = Vec::new();
+    let mut language = None;
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if let Some(encoded) = line
+            .strip_prefix("[language:")
+            .and_then(|value| value.strip_suffix(']'))
+        {
+            language = Some(encoded.trim());
+            continue;
+        }
+
+        let Some(end) = line.find(']') else {
+            continue;
+        };
+        let Some((start, duration)) = line[1..end].split_once(',') else {
+            continue;
+        };
+        let (Ok(start), Ok(_duration)) = (start.parse::<u64>(), duration.parse::<u64>()) else {
+            continue;
+        };
+        let text = word_tag.replace_all(&line[end + 1..], "").trim().to_owned();
+        raw_lines.push((start, text));
+    }
+
+    let translations = language
+        .and_then(parse_kugou_translation_track)
+        .unwrap_or_default();
+
+    let lines = raw_lines
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, (time_ms, text))| {
+            if text.is_empty() {
+                return None;
+            }
+            let translation = translations
+                .get(index)
+                .and_then(|value| usable_translation(value))
+                .filter(|value| *value != text.trim())
+                .map(str::to_owned);
+            Some(LyricLine::new(time_ms, text, translation))
+        })
+        .collect();
+
+    Ok(lines)
+}
+
+fn parse_kugou_translation_track(encoded: &str) -> Option<Vec<String>> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    let languages = value.get("content")?.as_array()?;
+
+    let track = languages.iter().find(|language| {
+        let is_line_translation = language
+            .get("type")
+            .and_then(|value| value.as_i64().or_else(|| value.as_str()?.parse().ok()))
+            == Some(1);
+        let language_name = language
+            .get("language")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        is_line_translation
+            || matches!(
+                language_name.as_str(),
+                "translation" | "translate" | "trans" | "zh" | "zh-cn" | "cn"
+            )
+    })?;
+
+    track
+        .get("lyricContent")?
+        .as_array()?
+        .iter()
+        .map(|line| match line {
+            Value::String(value) => Some(value.clone()),
+            Value::Array(words) => words.first().and_then(Value::as_str).map(str::to_owned),
+            _ => None,
+        })
+        .collect()
 }
 
 fn load_qq(source_id: &str, use_proxy: bool) -> Result<Vec<LyricLine>, String> {
@@ -1463,6 +1606,71 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].translation.as_deref(), Some("第一句"));
         assert_eq!(lines[1].translation.as_deref(), Some("第二句"));
+    }
+
+    #[test]
+    fn parses_kugou_krc_language_translation() {
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::Write;
+
+        let language = serde_json::json!({
+            "content": [
+                {
+                    "type": 1,
+                    "lyricContent": [["第一句"], ["第二句"]]
+                }
+            ]
+        });
+        let language = base64::engine::general_purpose::STANDARD
+            .encode(serde_json::to_vec(&language).unwrap());
+        let plain = format!(
+            "[0,1000]<0,500,0>First line\n[1000,1000]<0,500,0>Second line\n[language:{language}]"
+        );
+
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(plain.as_bytes()).unwrap();
+        let mut compressed = encoder.finish().unwrap();
+        for (index, byte) in compressed.iter_mut().enumerate() {
+            *byte ^= KUGOU_KRC_KEY[index % KUGOU_KRC_KEY.len()];
+        }
+        let mut krc = b"krc1".to_vec();
+        krc.extend(compressed);
+
+        let response = serde_json::json!({
+            "content": base64::engine::general_purpose::STANDARD.encode(krc),
+        });
+        let lines = parse_kugou_lyrics(&response).unwrap();
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].time_ms, 0);
+        assert_eq!(lines[0].text, "First line");
+        assert_eq!(lines[0].translation.as_deref(), Some("第一句"));
+        assert_eq!(lines[1].translation.as_deref(), Some("第二句"));
+    }
+
+    #[test]
+    fn parses_kugou_krc_without_translation() {
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::Write;
+
+        let plain = "[250,1000]<0,500,0>Only lyric";
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(plain.as_bytes()).unwrap();
+        let mut compressed = encoder.finish().unwrap();
+        for (index, byte) in compressed.iter_mut().enumerate() {
+            *byte ^= KUGOU_KRC_KEY[index % KUGOU_KRC_KEY.len()];
+        }
+        let mut krc = b"krc1".to_vec();
+        krc.extend(compressed);
+
+        let response = serde_json::json!({
+            "content": base64::engine::general_purpose::STANDARD.encode(krc),
+        });
+        let lines = parse_kugou_lyrics(&response).unwrap();
+
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].time_ms, 250);
+        assert_eq!(lines[0].translation, None);
     }
 
     #[test]

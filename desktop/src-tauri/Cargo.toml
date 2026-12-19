@@ -14,6 +14,7 @@ ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev
 gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15" }
 base64 = "0.22"
+flate2 = "1"
 fastrand = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
