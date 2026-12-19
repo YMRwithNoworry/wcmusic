@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../../domain/models/playback_quality.dart';
 import '../../../domain/models/track.dart';
 import 'player_view_model.dart';
 
