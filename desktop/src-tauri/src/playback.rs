@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use wcmusic_core::{Track, TrackSource};
+use wcmusic_core::{OnlineSearchChannel, Track, TrackSource};
 
 use crate::audio::{
     AudioPlayer, download_artwork, download_audio_with_proxy, open_streaming_source,
@@ -126,7 +126,7 @@ impl Playback {
         if source::source_key(track.source).is_none() {
             return Err("该歌曲暂不支持整曲解析".to_owned());
         }
-        if track.source_id.is_none() {
+        if track.source_id.is_none() && legacy_kugou_song_id(&track).is_none() {
             return Err("搜索结果缺少平台歌曲 ID".to_owned());
         }
         let request_id = self.request_id.wrapping_add(1);
@@ -338,6 +338,17 @@ fn start(
     if !is_current_request(shared, request_id) {
         return;
     }
+    let recovered_track = recover_legacy_kugou_track(track, use_proxy);
+    if !is_current_request(shared, request_id) {
+        return;
+    }
+    let track = match recovered_track {
+        Ok(track) => track,
+        Err(error) => {
+            fail(shared, &error);
+            return;
+        }
+    };
     let Some(source_key) = source::source_key(track.source) else {
         fail(shared, "该歌曲暂不支持整曲解析");
         return;
@@ -452,6 +463,87 @@ fn start(
         Ok(()) => finish_start(track, active, shared),
         Err(error) => fail(shared, &error),
     }
+}
+
+/// 旧版洛雪备份把酷狗 `songId` 保存成了播放 ID，而音源脚本需要酷狗 hash。
+/// 旧设置在运行新版后仍会保留这个数字，因此播放时按准确曲名与歌手补查 hash。
+fn recover_legacy_kugou_track(track: Track, use_proxy: bool) -> Result<Track, String> {
+    if legacy_kugou_song_id(&track).is_none() {
+        return Ok(track);
+    }
+
+    let query = format!("{} {}", track.title, track.artist);
+    let candidates = crate::online::search(&query, OnlineSearchChannel::Kugou, 30, use_proxy)
+        .map_err(|error| format!("无法修复旧版洛雪酷狗歌曲 ID：{error}"))?;
+    let Some(candidate) = select_kugou_match(&track, &candidates) else {
+        return Err(format!(
+            "无法在酷狗中匹配“{} - {}”的播放标识，请重新导入洛雪备份后再试",
+            track.artist, track.title
+        ));
+    };
+    let Some(source_id) = candidate.source_id.clone() else {
+        return Err("酷狗搜索结果缺少可播放的歌曲 hash".to_owned());
+    };
+
+    let mut recovered = track;
+    recovered.id = candidate.id.clone();
+    recovered.source_id = Some(source_id);
+    Ok(recovered)
+}
+
+fn legacy_kugou_song_id(track: &Track) -> Option<&str> {
+    if track.source != TrackSource::Kg {
+        return None;
+    }
+    let id = track
+        .source_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| track.id.strip_prefix("kg-"))?
+        .trim();
+    let id = id.strip_prefix("kg-").unwrap_or(id);
+    (id.len() <= 12 && !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
+}
+
+fn select_kugou_match<'a>(track: &Track, candidates: &'a [Track]) -> Option<&'a Track> {
+    let title = normalized_match_text(&track.title);
+    let artist = normalized_match_text(&track.artist);
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+
+    let matching: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.source == TrackSource::Kg
+                && normalized_match_text(&candidate.title) == title
+                && normalized_match_text(&candidate.artist) == artist
+                && candidate.source_id.is_some()
+        })
+        .collect();
+    if matching.len() == 1 {
+        return matching.first().copied();
+    }
+
+    let album = normalized_match_text(&track.album);
+    if album.is_empty() {
+        return None;
+    }
+    let album_matches: Vec<_> = matching
+        .into_iter()
+        .filter(|candidate| normalized_match_text(&candidate.album) == album)
+        .collect();
+    (album_matches.len() == 1)
+        .then(|| album_matches.first().copied())
+        .flatten()
+}
+
+fn normalized_match_text(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|character| character.is_alphanumeric())
+        .collect()
 }
 
 /// 尝试一个聚合地址，并把可重试的错误记下来。
@@ -690,6 +782,70 @@ pub fn artwork_path_for_uri(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn kugou_track(id: &str, title: &str, artist: &str, album: &str) -> Track {
+        let mut track = Track::local(id, title, "");
+        track.artist = artist.to_owned();
+        track.album = album.to_owned();
+        track.source = TrackSource::Kg;
+        track.source_id = Some(id.strip_prefix("kg-").unwrap_or(id).to_owned());
+        track
+    }
+
+    #[test]
+    fn detects_legacy_numeric_kugou_ids_but_keeps_hashes() {
+        let legacy = kugou_track("kg-184624900", "IVORY TOWER", "SennaRin", "龙族");
+        let hash = kugou_track(
+            "kg-73BFA06BB0D52FAC8F8FBCC40F10D854",
+            "IVORY TOWER",
+            "SennaRin",
+            "龙族",
+        );
+
+        assert_eq!(legacy_kugou_song_id(&legacy), Some("184624900"));
+        assert_eq!(legacy_kugou_song_id(&hash), None);
+    }
+
+    #[test]
+    fn selects_legacy_kugou_recovery_by_title_artist_and_album() {
+        let imported = kugou_track(
+            "184624900",
+            "IVORY TOWER (feat. SennaRin)",
+            "澤野弘之、SennaRin",
+            "龙族 动画OST",
+        );
+        let wrong_album = kugou_track(
+            "wrong-album",
+            "IVORY TOWER (feat. SennaRin)",
+            "澤野弘之、SennaRin",
+            "Single",
+        );
+        let correct = kugou_track(
+            "73BFA06BB0D52FAC8F8FBCC40F10D854",
+            "IVORY TOWER (feat. SennaRin)",
+            "澤野弘之、SennaRin",
+            "龙族 动画OST",
+        );
+
+        let candidates = [wrong_album, correct.clone()];
+        let match_track = select_kugou_match(&imported, &candidates);
+
+        assert_eq!(
+            match_track.map(|track| track.id.as_str()),
+            Some(correct.id.as_str())
+        );
+    }
+
+    #[test]
+    fn refuses_ambiguous_kugou_matches_without_an_album_match() {
+        let imported = kugou_track("184624900", "示例歌", "示例歌手", "未知专辑");
+        let candidates = [
+            kugou_track("hash-1", "示例歌", "示例歌手", "专辑 A"),
+            kugou_track("hash-2", "示例歌", "示例歌手", "专辑 B"),
+        ];
+
+        assert!(select_kugou_match(&imported, &candidates).is_none());
+    }
 
     #[test]
     fn aggregate_playback_retries_other_urls_at_the_same_quality() {
