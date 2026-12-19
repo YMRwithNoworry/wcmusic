@@ -21,6 +21,8 @@ import '../../../domain/repositories/music_repository.dart';
 import '../../../domain/repositories/source_repository.dart';
 
 class PlayerViewModel extends ChangeNotifier {
+  static const _sourceResolveTimeout = Duration(seconds: 10);
+
   PlayerViewModel({
     required this.musicRepository,
     required this.sourceRepository,
@@ -139,6 +141,7 @@ class PlayerViewModel extends ChangeNotifier {
   int _lyricGeneration = 0;
   int _playGeneration = 0;
   bool _disposed = false;
+  final Map<Timer, Completer<dynamic>> _playbackTimeouts = {};
   StreamSubscription<bool>? _playingSubscription;
   StreamSubscription<Duration>? _positionSubscription;
   StreamSubscription<Duration>? _durationSubscription;
@@ -594,10 +597,13 @@ class PlayerViewModel extends ChangeNotifier {
         if (sourceKeys.contains(playbackTrack.source.name)) {
           message = '正在通过洛雪音源解析整曲...';
           notifyListeners();
-          final url = await sourceRepository.resolveUrl(
-            playbackTrack,
-            quality: playbackQuality.sourceValue,
-            background: true,
+          final url = await _withPlaybackTimeout(
+            sourceRepository.resolveUrl(
+              playbackTrack,
+              quality: playbackQuality.sourceValue,
+              background: true,
+            ),
+            _sourceResolveTimeout,
           );
           if (generation != _playGeneration) return;
           playbackTrack = track.copyWith(
@@ -628,20 +634,15 @@ class PlayerViewModel extends ChangeNotifier {
       if (_isNetworkUri(finalTrack.uri)) {
         message = '正在下载整曲，请稍候...';
         notifyListeners();
-        try {
-          final localPath = await downloadService.downloadToCache(
-            finalTrack,
-            fallbackExtension: playbackQuality.sourceValue == 'flac'
-                ? '.flac'
-                : '.mp3',
-            onProgress: (_) {},
-            shouldCancel: () => generation != _playGeneration,
-          );
-          if (generation != _playGeneration) return;
-          finalTrack = finalTrack.copyWith(uri: localPath);
-        } on Object catch (error) {
-          if (generation != _playGeneration) return;
-          message = '下载播放失败，尝试直接播放：$error';
+        final cachePath = await _cachePathIfReady(
+          finalTrack,
+          generation: generation,
+        );
+        if (generation != _playGeneration) return;
+        if (cachePath != null) {
+          finalTrack = finalTrack.copyWith(uri: cachePath);
+        } else {
+          message = '音源响应较慢，已切换为直接播放';
           notifyListeners();
         }
       }
@@ -664,6 +665,62 @@ class PlayerViewModel extends ChangeNotifier {
   bool _isNetworkUri(String uri) {
     final scheme = Uri.tryParse(uri)?.scheme.toLowerCase();
     return scheme == 'http' || scheme == 'https';
+  }
+
+  Future<T> _withPlaybackTimeout<T>(Future<T> future, Duration timeout) {
+    final completer = Completer<T>();
+    late Timer timer;
+    void cleanup() {
+      timer.cancel();
+      _playbackTimeouts.remove(timer);
+    }
+
+    timer = Timer(timeout, () {
+      _playbackTimeouts.remove(timer);
+      if (!completer.isCompleted) {
+        completer.completeError(TimeoutException('播放准备超时', timeout));
+      }
+    });
+    _playbackTimeouts[timer] = completer;
+    future.then(
+      (value) {
+        cleanup();
+        if (!completer.isCompleted) completer.complete(value);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        cleanup();
+        if (!completer.isCompleted) completer.completeError(error, stackTrace);
+      },
+    );
+    return completer.future;
+  }
+
+  Future<String?> _cachePathIfReady(
+    Track track, {
+    required int generation,
+  }) async {
+    final future = downloadService.downloadToCache(
+      track,
+      fallbackExtension: playbackQuality.sourceValue == 'flac'
+          ? '.flac'
+          : '.mp3',
+      onProgress: (_) {},
+      shouldCancel: () => generation != _playGeneration,
+    );
+    var completed = false;
+    String? path;
+    future.then<void>(
+      (value) {
+        completed = true;
+        path = value;
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        completed = true;
+      },
+    );
+    await Future<void>.value();
+    await Future<void>.value();
+    return completed ? path : null;
   }
 
   Future<void> togglePlayback() async {
@@ -1216,6 +1273,14 @@ class PlayerViewModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _playGeneration++;
+    for (final entry in _playbackTimeouts.entries.toList()) {
+      entry.key.cancel();
+      if (!entry.value.isCompleted) {
+        entry.value.completeError(StateError('播放器已关闭'));
+      }
+    }
+    _playbackTimeouts.clear();
     _lyricGeneration++;
     unawaited(_playingSubscription?.cancel());
     unawaited(_positionSubscription?.cancel());

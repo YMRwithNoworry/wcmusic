@@ -25,6 +25,7 @@ struct LyricsOverlayStyle {
 class LyricsOverlay {
  public:
   using LockCallback = std::function<void(bool locked)>;
+  using PositionCallback = std::function<void(int x, int y)>;
 
   LyricsOverlay();
   ~LyricsOverlay();
@@ -36,6 +37,7 @@ class LyricsOverlay {
               float line_progress);
   void ApplyStyle(const LyricsOverlayStyle& style);
   void SetLockCallback(LockCallback callback);
+  void SetPositionCallback(PositionCallback callback);
   void Destroy();
 
  private:
@@ -54,6 +56,7 @@ class LyricsOverlay {
   float line_progress_ = 0.0f;
   LyricsOverlayStyle style_;
   LockCallback lock_callback_;
+  PositionCallback position_callback_;
 };
 
 #endif  // RUNNER_LYRICS_OVERLAY_H_

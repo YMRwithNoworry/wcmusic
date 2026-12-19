@@ -213,7 +213,9 @@ class PlayerService implements AudioPlayerService {
     if (platform is! NativePlayer) return;
     await platform.future;
     await platform.setProperty('http-proxy', '');
-    await platform.setProperty('network-timeout', '15000');
+    // mpv 的 network-timeout 单位是秒。15000 会让无响应的音源看起来像
+    // 播放器卡死数小时，Windows 端应在有限时间内交给上层回退处理。
+    await platform.setProperty('network-timeout', '15');
     await platform.setProperty('user-agent', 'Mozilla/5.0');
   }
 

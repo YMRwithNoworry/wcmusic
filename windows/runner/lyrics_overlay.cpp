@@ -1,4 +1,4 @@
-#include "lyrics_overlay.h"
+﻿#include "lyrics_overlay.h"
 
 #include <algorithm>
 #include <cmath>
@@ -251,6 +251,7 @@ LRESULT CALLBACK LyricsOverlay::WindowProc(HWND window, UINT message,
     case WM_DESTROY:
       return 0;
   }
+  return DefWindowProc(window, message, wparam, lparam);
 }
 
 void LyricsOverlay::Paint() {
