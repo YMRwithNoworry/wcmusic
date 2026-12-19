@@ -24,8 +24,8 @@ class LibraryView extends StatelessWidget {
           tooltip: '新建文件夹',
         ),
         IconButton.filledTonal(
-          onPressed: () => _pickAudio(context),
-          icon: const Icon(LucideIcons.plus),
+          onPressed: () => _showImportMenu(context),
+          icon: const Icon(LucideIcons.folderPlus),
           tooltip: '添加本地音乐',
         ),
       ],
@@ -37,9 +37,7 @@ class LibraryView extends StatelessWidget {
               width: 220,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _FolderList(viewModel: viewModel),
-                ],
+                children: [_FolderList(viewModel: viewModel)],
               ),
             ),
           if (viewModel.folders.isNotEmpty) const SizedBox(width: 20),
@@ -67,7 +65,38 @@ class LibraryView extends StatelessWidget {
     );
   }
 
-  Future<void> _pickAudio(BuildContext context) async {
+  Future<void> _showImportMenu(BuildContext context) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(LucideIcons.fileAudio),
+              title: const Text('选择音乐文件'),
+              subtitle: const Text('可一次选择多首歌曲'),
+              onTap: () => Navigator.pop(context, 'files'),
+            ),
+            ListTile(
+              leading: const Icon(LucideIcons.folderOpen),
+              title: const Text('选择音乐文件夹'),
+              subtitle: const Text('递归导入文件夹内的音频文件'),
+              onTap: () => Navigator.pop(context, 'folder'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!context.mounted) return;
+    if (action == 'folder') {
+      await _pickFolder(context);
+    } else if (action == 'files') {
+      await _pickAudioFiles(context);
+    }
+  }
+
+  Future<void> _pickAudioFiles(BuildContext context) async {
     final viewModel = context.read<PlayerViewModel>();
     const audioTypes = XTypeGroup(
       label: '音频',
@@ -78,6 +107,15 @@ class LibraryView extends StatelessWidget {
     await viewModel.importLocalAudio(
       files.map((file) => file.path).where((path) => path.isNotEmpty).toList(),
     );
+  }
+
+  Future<void> _pickFolder(BuildContext context) async {
+    final folder = await getDirectoryPath(
+      initialDirectory: null,
+      confirmButtonText: '选择文件夹',
+    );
+    if (folder == null || !context.mounted) return;
+    await context.read<PlayerViewModel>().importLocalAudio([folder]);
   }
 
   Future<void> _createFolder(BuildContext context) async {
@@ -169,7 +207,9 @@ class _FolderList extends StatelessWidget {
                 ),
               ],
             ),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+            ),
           ),
       ],
     );

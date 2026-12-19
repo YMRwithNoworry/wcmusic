@@ -23,6 +23,16 @@ class FileMusicRepository implements MusicRepository {
   final List<Playlist> _playlists = [];
   final List<MusicFolder> _folders = [];
   bool _loaded = false;
+  static const _audioExtensions = {
+    'mp3',
+    'flac',
+    'wav',
+    'm4a',
+    'aac',
+    'ogg',
+    'opus',
+    'ape',
+  };
 
   Future<Directory> _rootDirectory() async {
     final directory = await _directoryProvider();
@@ -167,10 +177,14 @@ class FileMusicRepository implements MusicRepository {
   @override
   Future<List<Track>> importAudioFiles(List<String> paths) async {
     await _ensureLoaded();
+    final sourcePaths = await _collectAudioPaths(paths);
+    if (sourcePaths.isEmpty) {
+      throw StateError('没有找到支持的音频文件');
+    }
     final imported = <Track>[];
     final copiedFiles = <File>[];
     try {
-      for (final sourcePath in paths.where((value) => value.isNotEmpty)) {
+      for (final sourcePath in sourcePaths) {
         final source = File(sourcePath);
         if (!await source.exists()) {
           throw FileSystemException('找不到要导入的音频', sourcePath);
@@ -198,6 +212,35 @@ class FileMusicRepository implements MusicRepository {
       }
       rethrow;
     }
+  }
+
+  Future<List<String>> _collectAudioPaths(List<String> paths) async {
+    final collected = <String>[];
+    for (final rawPath in paths.where((value) => value.trim().isNotEmpty)) {
+      final source = File(rawPath);
+      if (await source.exists()) {
+        if (_isSupportedAudio(source.path)) collected.add(source.path);
+        continue;
+      }
+      final directory = Directory(rawPath);
+      if (!await directory.exists()) {
+        throw FileSystemException('找不到要导入的文件或文件夹', rawPath);
+      }
+      await for (final entity in directory.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is File && _isSupportedAudio(entity.path)) {
+          collected.add(entity.path);
+        }
+      }
+    }
+    return collected.toSet().toList(growable: false);
+  }
+
+  bool _isSupportedAudio(String value) {
+    final extension = path.extension(value).replaceFirst('.', '').toLowerCase();
+    return _audioExtensions.contains(extension);
   }
 
   @override
