@@ -1075,6 +1075,12 @@ class PlayerViewModel extends ChangeNotifier {
     final currentLine = nextIndex < 0
         ? track.title
         : displayText(lyrics[nextIndex]);
+    final currentOriginalLine = nextIndex < 0
+        ? track.title
+        : lyrics[nextIndex].text;
+    final currentTranslation = nextIndex < 0
+        ? ''
+        : lyrics[nextIndex].translation?.trim() ?? '';
     final followingIndex = nextIndex + 1;
     final nextLine = followingIndex < lyrics.length
         ? displayText(lyrics[followingIndex])
@@ -1102,6 +1108,8 @@ class PlayerViewModel extends ChangeNotifier {
         title: '${track.title} · ${track.artist}',
         currentLine: currentLine,
         nextLine: nextLine,
+        currentTranslation: currentTranslation,
+        currentOriginalLine: currentOriginalLine,
         lines: windowLines,
         currentIndex: nextIndex - windowStart,
         lineProgress: lineProgress,

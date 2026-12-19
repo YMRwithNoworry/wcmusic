@@ -39,6 +39,8 @@ class MainActivity : FlutterActivity() {
                         updateLyrics(
                             call.argument<String>("title").orEmpty(),
                             call.argument<String>("currentLine").orEmpty(),
+                            call.argument<String>("currentOriginalLine").orEmpty(),
+                            call.argument<String>("currentTranslation").orEmpty(),
                             call.argument<String>("nextLine").orEmpty(),
                             call.argument<ArrayList<String>>("lines") ?: arrayListOf(),
                             call.argument<Int>("currentIndex") ?: -1,
@@ -93,6 +95,8 @@ class MainActivity : FlutterActivity() {
     private fun updateLyrics(
         title: String,
         currentLine: String,
+        currentOriginalLine: String,
+        currentTranslation: String,
         nextLine: String,
         lines: ArrayList<String>,
         currentIndex: Int,
@@ -103,6 +107,8 @@ class MainActivity : FlutterActivity() {
             action = LyricsOverlayService.ACTION_UPDATE
             putExtra(LyricsOverlayService.EXTRA_TITLE, title)
             putExtra(LyricsOverlayService.EXTRA_CURRENT_LINE, currentLine)
+            putExtra(LyricsOverlayService.EXTRA_CURRENT_ORIGINAL_LINE, currentOriginalLine)
+            putExtra(LyricsOverlayService.EXTRA_CURRENT_TRANSLATION, currentTranslation)
             putExtra(LyricsOverlayService.EXTRA_NEXT_LINE, nextLine)
             putStringArrayListExtra(LyricsOverlayService.EXTRA_LINES, lines)
             putExtra(LyricsOverlayService.EXTRA_CURRENT_INDEX, currentIndex)
@@ -118,8 +124,8 @@ class MainActivity : FlutterActivity() {
             putExtra(LyricsOverlayService.EXTRA_FONT_SIZE, number(arguments["fontSize"], 24.0))
             putExtra(LyricsOverlayService.EXTRA_ALIGNMENT, arguments["align"] as? String)
             putExtra(LyricsOverlayService.EXTRA_TEXT_COLOR, number(arguments["textColor"], 0xFFF3F3F3.toDouble()).toLong())
-            putExtra(LyricsOverlayService.EXTRA_BACKGROUND_COLOR, number(arguments["backgroundColor"], 0xFF141416.toDouble()).toLong())
-            putExtra(LyricsOverlayService.EXTRA_OPACITY, number(arguments["opacity"], 0.92))
+            putExtra(LyricsOverlayService.EXTRA_BACKGROUND_COLOR, number(arguments["backgroundColor"], 0x00000000.toDouble()).toLong())
+            putExtra(LyricsOverlayService.EXTRA_OPACITY, number(arguments["opacity"], 0.0))
             putExtra(LyricsOverlayService.EXTRA_CORNER_RADIUS, number(arguments["cornerRadius"], 0.0))
             putExtra(LyricsOverlayService.EXTRA_LOCKED, arguments["locked"] as? Boolean ?: true)
             val x = arguments["x"]

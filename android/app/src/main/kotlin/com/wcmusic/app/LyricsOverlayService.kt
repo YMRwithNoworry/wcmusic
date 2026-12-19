@@ -21,9 +21,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
-import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 
 class LyricsOverlayService : Service() {
     companion object {
@@ -33,6 +31,8 @@ class LyricsOverlayService : Service() {
         const val ACTION_HIDE = "com.wcmusic.app.lyrics.HIDE"
         const val EXTRA_TITLE = "title"
         const val EXTRA_CURRENT_LINE = "currentLine"
+        const val EXTRA_CURRENT_ORIGINAL_LINE = "currentOriginalLine"
+        const val EXTRA_CURRENT_TRANSLATION = "currentTranslation"
         const val EXTRA_NEXT_LINE = "nextLine"
         const val EXTRA_LINES = "lines"
         const val EXTRA_CURRENT_INDEX = "currentIndex"
@@ -60,6 +60,7 @@ class LyricsOverlayService : Service() {
     private var foregroundStarted = false
     private var notificationTitle = "WCMusic"
     private var notificationCurrentLine = "歌词正在随音乐同步"
+    private var notificationCurrentTranslation = ""
     private var notificationNextLine = ""
 
     override fun onCreate() {
@@ -92,17 +93,21 @@ class LyricsOverlayService : Service() {
                 notificationTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "WCMusic" }
                 notificationCurrentLine = intent.getStringExtra(EXTRA_CURRENT_LINE).orEmpty()
                     .ifBlank { "歌词正在随音乐同步" }
+                notificationCurrentTranslation = intent.getStringExtra(EXTRA_CURRENT_TRANSLATION).orEmpty()
                 notificationNextLine = intent.getStringExtra(EXTRA_NEXT_LINE).orEmpty()
                 startForegroundIfNeeded()
                 updateLockScreenNotification()
                 showOverlay()
                 val lines = intent.getStringArrayListExtra(EXTRA_LINES).orEmpty()
                 val fallback = intent.getStringExtra(EXTRA_CURRENT_LINE).orEmpty()
+                val originalLine = intent.getStringExtra(EXTRA_CURRENT_ORIGINAL_LINE).orEmpty()
                 overlayView?.updateLyrics(
                     lines = if (lines.isEmpty() && fallback.isNotBlank()) listOf(fallback) else lines,
                     currentIndex = intent.getIntExtra(EXTRA_CURRENT_INDEX, -1),
                     lineProgress = intent.getDoubleExtra(EXTRA_LINE_PROGRESS, 0.0).toFloat(),
                     title = intent.getStringExtra(EXTRA_TITLE).orEmpty(),
+                    currentLine = originalLine.ifBlank { fallback },
+                    translation = intent.getStringExtra(EXTRA_CURRENT_TRANSLATION).orEmpty(),
                 )
             }
             else -> return START_NOT_STICKY
@@ -135,8 +140,9 @@ class LyricsOverlayService : Service() {
             pendingPosition?.let { (x, y) ->
                 params.x = x.toInt()
                 params.y = y.toInt()
-                overlayView?.let { windowManager.updateViewLayout(it, params) }
             }
+            clampPosition(params)
+            overlayView?.let { windowManager.updateViewLayout(it, params) }
         }
     }
 
@@ -144,6 +150,10 @@ class LyricsOverlayService : Service() {
     private fun showOverlay() {
         if (overlayView != null) {
             overlayView?.applyStyle(style)
+            layoutParams?.let { params ->
+                clampPosition(params)
+                overlayView?.let { windowManager.updateViewLayout(it, params) }
+            }
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
@@ -159,8 +169,10 @@ class LyricsOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
         val params = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.94f).toInt(),
-            (density * 278).toInt(),
+            (resources.displayMetrics.widthPixels * 0.94f).toInt()
+                .coerceAtMost(resources.displayMetrics.widthPixels),
+            (density * 128).toInt()
+                .coerceAtMost(resources.displayMetrics.heightPixels),
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -169,8 +181,10 @@ class LyricsOverlayService : Service() {
             gravity = Gravity.TOP or Gravity.START
             val saved = pendingPosition
             x = saved?.first?.toInt() ?: (resources.displayMetrics.widthPixels * 0.03f).toInt()
-            y = saved?.second?.toInt() ?: (resources.displayMetrics.heightPixels * 0.68f).toInt()
+            y = saved?.second?.toInt()
+                ?: (resources.displayMetrics.heightPixels - height - density * 48f).toInt()
         }
+        clampPosition(params)
         var initialX = 0
         var initialY = 0
         var touchX = 0f
@@ -188,6 +202,7 @@ class LyricsOverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     params.x = initialX + (event.rawX - touchX).toInt()
                     params.y = initialY + (event.rawY - touchY).toInt()
+                    clampPosition(params)
                     windowManager.updateViewLayout(view, params)
                     true
                 }
@@ -212,6 +227,13 @@ class LyricsOverlayService : Service() {
         }
         overlayView = null
         layoutParams = null
+    }
+
+    private fun clampPosition(params: WindowManager.LayoutParams) {
+        val screenWidth = resources.displayMetrics.widthPixels
+        val screenHeight = resources.displayMetrics.heightPixels
+        params.x = params.x.coerceIn(0, (screenWidth - params.width).coerceAtLeast(0))
+        params.y = params.y.coerceIn(0, (screenHeight - params.height).coerceAtLeast(0))
     }
 
     private fun createNotificationChannel() {
@@ -250,7 +272,9 @@ class LyricsOverlayService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val lyricText = if (notificationNextLine.isBlank()) {
+        val lyricText = if (notificationCurrentTranslation.isNotBlank()) {
+            "$notificationCurrentLine\n$notificationCurrentTranslation"
+        } else if (notificationNextLine.isBlank()) {
             notificationCurrentLine
         } else {
             "$notificationCurrentLine\n$notificationNextLine"
@@ -277,8 +301,8 @@ private data class OverlayStyle(
     val fontSize: Float = 24f,
     val alignment: String = "right",
     val textColor: Int = 0xFFF3F3F3.toInt(),
-    val backgroundColor: Int = 0xFF141416.toInt(),
-    val opacity: Float = 0.92f,
+    val backgroundColor: Int = 0x00000000,
+    val opacity: Float = 0f,
     val cornerRadius: Float = 0f,
     val locked: Boolean = true,
 )
@@ -291,6 +315,7 @@ private class LyricsOverlayView(
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private var lines: List<String> = emptyList()
     private var title = "播放歌曲后将在这里显示歌词"
+    private var translation = ""
     private var currentIndex = -1
     private var lineProgress = 0f
     private var displayedIndex = -1f
@@ -307,18 +332,35 @@ private class LyricsOverlayView(
     fun applyStyle(next: OverlayStyle) {
         style = next
         textPaint.typeface = Typeface.create(style.fontFamily, Typeface.NORMAL)
-        background = GradientDrawable().apply {
-            setColor(withOpacity(style.backgroundColor, style.opacity))
-            cornerRadius = style.cornerRadius * density
+        background = if (style.opacity <= 0f) {
+            null
+        } else {
+            GradientDrawable().apply {
+                setColor(withOpacity(style.backgroundColor, style.opacity))
+                cornerRadius = style.cornerRadius * density
+            }
         }
         invalidate()
     }
 
-    fun updateLyrics(lines: List<String>, currentIndex: Int, lineProgress: Float, title: String) {
-        this.lines = lines
+    fun updateLyrics(
+        lines: List<String>,
+        @Suppress("UNUSED_PARAMETER") currentIndex: Int,
+        lineProgress: Float,
+        title: String,
+        currentLine: String,
+        translation: String,
+    ) {
+        val activeLine = currentLine.trim()
+        this.lines = if (activeLine.isNotEmpty()) {
+            listOf(activeLine)
+        } else {
+            lines.take(1)
+        }
         this.title = title
+        this.translation = translation.trim()
         this.lineProgress = lineProgress.coerceIn(0f, 1f)
-        val nextIndex = if (lines.isEmpty()) -1 else currentIndex.coerceIn(0, lines.lastIndex)
+        val nextIndex = if (this.lines.isEmpty()) -1 else 0
         if (nextIndex != this.currentIndex) {
             this.currentIndex = nextIndex
             animationFrom = if (displayedIndex < 0f) nextIndex.toFloat() else displayedIndex
@@ -331,59 +373,57 @@ private class LyricsOverlayView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val content = if (lines.isEmpty()) listOf(title.ifBlank { "暂无歌词" }) else lines
-        val activeIndex = if (currentIndex >= 0) currentIndex else 0
-        val animatedIndex = if (animationStart == 0L || animationFrom == animationTo) {
-            activeIndex.toFloat()
-        } else {
-            val elapsed = (System.currentTimeMillis() - animationStart).coerceAtLeast(0L)
-            val progress = (elapsed.toFloat() / animationDuration).coerceIn(0f, 1f)
-            val eased = 1f - (1f - progress) * (1f - progress) * (1f - progress)
-            displayedIndex = animationFrom + (animationTo - animationFrom) * eased
-            if (progress < 1f) postInvalidateOnAnimation() else displayedIndex = animationTo
-            displayedIndex
-        }
-        val baseSize = max(16f, style.fontSize) * density
-        val spacing = baseSize * 1.65f
-        val centerY = height * 0.5f
+        val content = if (lines.isEmpty()) listOf(title.ifBlank { "暂无歌词" }) else lines.take(1)
+        val activeIndex = 0
+        val baseSize = max(14f, style.fontSize) * density
+        val centerY = height * 0.42f
         val baseColor = style.textColor
-        val align = when (style.alignment) {
-            "left" -> Paint.Align.LEFT
-            "center" -> Paint.Align.CENTER
-            else -> Paint.Align.RIGHT
-        }
+        val align = Paint.Align.CENTER
+        val x = width / 2f
+        val horizontalPadding = 16f * density
+        val maxWidth = (width - horizontalPadding * 2).coerceAtLeast(1f)
+        val primary = fitText(content[activeIndex], maxWidth, baseSize)
         textPaint.textAlign = align
-        textPaint.textSize = baseSize
-
-        for (index in content.indices) {
-            val offset = index - animatedIndex
-            if (abs(offset) > 3.5f) continue
-            val y = centerY + offset * spacing
-            val distance = abs(offset)
-            val alpha = (255f * (1f - min(distance / 4f, 0.72f))).toInt().coerceIn(70, 255)
-            textPaint.color = Color.argb(alpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-            textPaint.typeface = Typeface.create(style.fontFamily, if (distance < 0.5f) Typeface.BOLD else Typeface.NORMAL)
-            val x = when (align) {
-                Paint.Align.LEFT -> 22f * density
-                Paint.Align.CENTER -> width / 2f
-                Paint.Align.RIGHT -> width - 22f * density
-            }
-            val baseline = y - (textPaint.ascent() + textPaint.descent()) / 2f
-            canvas.drawText(content[index], x, baseline, textPaint)
-            if (index == activeIndex && currentIndex >= 0) {
-                val measured = textPaint.measureText(content[index]).coerceAtLeast(0f)
-                val left = when (align) {
-                    Paint.Align.LEFT -> x
-                    Paint.Align.CENTER -> x - measured / 2f
-                    Paint.Align.RIGHT -> x - measured
-                }
-                canvas.save()
-                canvas.clipRect(left, y - spacing / 2f, left + measured * lineProgress, y + spacing / 2f)
-                textPaint.color = Color.rgb(0, 198, 91)
-                canvas.drawText(content[index], x, baseline, textPaint)
-                canvas.restore()
-            }
+        textPaint.textSize = primary.second
+        textPaint.typeface = Typeface.create(style.fontFamily, Typeface.BOLD)
+        textPaint.color = Color.rgb(Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+        val primaryBaseline = centerY - (textPaint.ascent() + textPaint.descent()) / 2f
+        canvas.drawText(primary.first, x, primaryBaseline, textPaint)
+        if (currentIndex >= 0) {
+            val measured = textPaint.measureText(primary.first).coerceAtLeast(0f)
+            val left = x - measured / 2f
+            canvas.save()
+            canvas.clipRect(left, primaryBaseline + textPaint.descent(), left + measured * lineProgress, primaryBaseline + textPaint.descent() + primary.second)
+            textPaint.color = Color.rgb(0, 198, 91)
+            canvas.drawText(primary.first, x, primaryBaseline, textPaint)
+            canvas.restore()
         }
+        if (translation.isNotBlank()) {
+            val translationSize = (primary.second * 0.58f).coerceAtLeast(12f * density)
+            val translated = fitText(translation, maxWidth, translationSize)
+            textPaint.textSize = translated.second
+            textPaint.typeface = Typeface.create(style.fontFamily, Typeface.NORMAL)
+            textPaint.color = Color.argb(190, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+            val translationBaseline = primaryBaseline - textPaint.ascent() + 4f * density
+            canvas.drawText(translated.first, x, translationBaseline, textPaint)
+        }
+    }
+
+    private fun fitText(text: String, maxWidth: Float, baseSize: Float): Pair<String, Float> {
+        var size = baseSize
+        textPaint.textSize = size
+        while (size > 12f * density && textPaint.measureText(text) > maxWidth) {
+            size -= density
+            textPaint.textSize = size
+        }
+        if (textPaint.measureText(text) <= maxWidth) return text to size
+        val clipped = android.text.TextUtils.ellipsize(
+            text,
+            android.text.TextPaint(textPaint),
+            maxWidth,
+            android.text.TextUtils.TruncateAt.END,
+        ).toString()
+        return clipped to size
     }
 
     private fun withOpacity(color: Int, opacity: Float): Int = Color.argb(

@@ -886,6 +886,8 @@ class _FakeFloatingLyricsService implements FloatingLyricsService {
     required String title,
     required String currentLine,
     required String nextLine,
+    String currentTranslation = '',
+    String currentOriginalLine = '',
     List<String> lines = const [],
     int currentIndex = -1,
     double lineProgress = 0,

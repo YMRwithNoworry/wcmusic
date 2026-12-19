@@ -4,8 +4,8 @@ class LyricsOverlayStyle {
     this.fontSize = 24,
     this.alignment = 'right',
     this.textColor = 0xFFF3F3F3,
-    this.backgroundColor = 0xFF141416,
-    this.opacity = 0.92,
+    this.backgroundColor = 0x00000000,
+    this.opacity = 0,
     this.cornerRadius = 0,
     this.locked = true,
     this.showTranslation = false,
@@ -84,8 +84,8 @@ class LyricsOverlayStyle {
           : textColor ?? 0xFFF3F3F3,
       backgroundColor: needsAppleMusicMigration
           ? 0xFF141416
-          : backgroundColor ?? 0xFF141416,
-      opacity: needsAppleMusicMigration ? 0.92 : opacity ?? 0.92,
+          : backgroundColor ?? 0x00000000,
+      opacity: needsAppleMusicMigration ? 0.92 : opacity ?? 0,
       cornerRadius: needsAppleMusicMigration ? 0 : cornerRadius ?? 0,
       locked: json['locked'] as bool? ?? true,
       showTranslation: json['showTranslation'] as bool? ?? false,
