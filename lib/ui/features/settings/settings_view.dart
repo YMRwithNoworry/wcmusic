@@ -42,7 +42,11 @@ class _SettingsViewState extends State<SettingsView> {
                     ? viewModel.setFloatingLyrics
                     : null,
                 title: Text(isAndroid ? '悬浮窗歌词' : '桌面歌词'),
-                subtitle: Text(isAndroid ? '在其他应用上方同步显示歌词' : '在桌面置顶窗口中同步显示歌词'),
+                subtitle: Text(
+                  isAndroid
+                      ? '在其他应用上方和锁屏通知中同步显示歌词'
+                      : '在桌面置顶窗口中同步显示歌词',
+                ),
               ),
               SwitchListTile(
                 value: viewModel.lyricsStyle.showTranslation,

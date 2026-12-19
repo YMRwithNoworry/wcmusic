@@ -57,6 +57,10 @@ class LyricsOverlayService : Service() {
     private var layoutParams: WindowManager.LayoutParams? = null
     private var style = OverlayStyle()
     private var pendingPosition: Pair<Double, Double>? = null
+    private var foregroundStarted = false
+    private var notificationTitle = "WCMusic"
+    private var notificationCurrentLine = "歌词正在随音乐同步"
+    private var notificationNextLine = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -71,20 +75,26 @@ class LyricsOverlayService : Service() {
             ACTION_HIDE -> {
                 removeOverlay()
                 stopForeground(STOP_FOREGROUND_REMOVE)
+                foregroundStarted = false
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_SHOW -> {
-                startForeground(NOTIFICATION_ID, createNotification())
+                startForegroundIfNeeded()
                 showOverlay()
             }
             ACTION_STYLE -> {
-                startForeground(NOTIFICATION_ID, createNotification())
+                startForegroundIfNeeded()
                 applyStyle(intent)
                 showOverlay()
             }
             ACTION_UPDATE -> {
-                startForeground(NOTIFICATION_ID, createNotification())
+                notificationTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "WCMusic" }
+                notificationCurrentLine = intent.getStringExtra(EXTRA_CURRENT_LINE).orEmpty()
+                    .ifBlank { "歌词正在随音乐同步" }
+                notificationNextLine = intent.getStringExtra(EXTRA_NEXT_LINE).orEmpty()
+                startForegroundIfNeeded()
+                updateLockScreenNotification()
                 showOverlay()
                 val lines = intent.getStringArrayListExtra(EXTRA_LINES).orEmpty()
                 val fallback = intent.getStringExtra(EXTRA_CURRENT_LINE).orEmpty()
@@ -219,6 +229,20 @@ class LyricsOverlayService : Service() {
         )
     }
 
+    private fun startForegroundIfNeeded() {
+        if (foregroundStarted) return
+        startForeground(NOTIFICATION_ID, createNotification())
+        foregroundStarted = true
+    }
+
+    private fun updateLockScreenNotification() {
+        if (!foregroundStarted) return
+        getSystemService(NotificationManager::class.java).notify(
+            NOTIFICATION_ID,
+            createNotification(),
+        )
+    }
+
     private fun createNotification(): Notification {
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -226,13 +250,24 @@ class LyricsOverlayService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val lyricText = if (notificationNextLine.isBlank()) {
+            notificationCurrentLine
+        } else {
+            "$notificationCurrentLine\n$notificationNextLine"
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("WCMusic 悬浮窗歌词")
-            .setContentText("歌词正在随音乐同步")
+            .setContentTitle(notificationTitle)
+            .setContentText(notificationCurrentLine)
+            .setSubText("WCMusic · 锁屏歌词")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(lyricText))
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setShowWhen(false)
             .build()
     }
 }

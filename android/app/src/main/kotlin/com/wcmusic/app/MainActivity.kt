@@ -1,9 +1,11 @@
 package com.wcmusic.app
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -67,11 +69,25 @@ class MainActivity : FlutterActivity() {
             )
             return false
         }
+        requestNotificationPermissionIfNeeded()
         val intent = Intent(this, LyricsOverlayService::class.java).apply {
             action = LyricsOverlayService.ACTION_SHOW
         }
         ContextCompat.startForegroundService(this, intent)
         return true
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        ) return
+        requestPermissions(
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            3013,
+        )
     }
 
     private fun updateLyrics(
