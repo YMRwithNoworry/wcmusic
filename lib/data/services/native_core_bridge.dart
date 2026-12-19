@@ -38,10 +38,7 @@ typedef _FreeDart = void Function(Pointer<Utf8>);
 class NativeCoreBridge {
   NativeCoreBridge() {
     try {
-      final libraryName = Platform.isWindows
-          ? 'wcmusic_core.dll'
-          : 'libwcmusic_core.so';
-      _library = DynamicLibrary.open(libraryName);
+      _library = _openLibrary();
       _version = _library!.lookupFunction<_VersionNative, _VersionDart>(
         'wcmusic_core_version',
       );
@@ -60,6 +57,18 @@ class NativeCoreBridge {
       _validate = null;
       _resolve = null;
       _free = null;
+    }
+  }
+
+  DynamicLibrary _openLibrary() {
+    final libraryName = Platform.isWindows
+        ? 'wcmusic_core.dll'
+        : 'libwcmusic_core.so';
+    try {
+      return DynamicLibrary.open(libraryName);
+    } on Object {
+      if (Platform.isAndroid) return DynamicLibrary.process();
+      rethrow;
     }
   }
 

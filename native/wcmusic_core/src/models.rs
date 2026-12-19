@@ -87,10 +87,17 @@ pub enum SourceEnvironment {
 }
 
 impl SourceEnvironment {
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub(crate) const fn platform(self) -> &'static str {
         match self {
-            Self::Desktop => "desktop",
-            Self::Mobile => "mobile",
+            Self::Desktop => "Windows",
+            Self::Mobile => "Android",
+        }
+    }
+
+    pub(crate) const fn version(self) -> &'static str {
+        match self {
+            Self::Desktop => "lx-music-desktop",
+            Self::Mobile => "lx-music-mobile",
         }
     }
 }

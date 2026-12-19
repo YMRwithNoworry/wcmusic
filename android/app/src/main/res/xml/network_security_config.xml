@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
+    <!-- 音源可能返回 http:// 的动态整曲地址，播放器和缓存下载都需要访问它们。 -->
+    <base-config cleartextTrafficPermitted="true" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">mobilecdnbj.kugou.com</domain>
         <domain includeSubdomains="false">kbangserver.kuwo.cn</domain>

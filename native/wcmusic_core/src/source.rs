@@ -251,6 +251,8 @@ fn source_bootstrap(
 ) -> Result<String, CoreError> {
     let metadata_json = serde_json::to_string(metadata)?;
     let script_json = serde_json::to_string(script)?;
+    let platform_json = serde_json::to_string(environment.platform())?;
+    let version_json = serde_json::to_string(environment.version())?;
     Ok(format!(
         r#"
         globalThis.__wcmusicHandlers = Object.create(null);
@@ -264,7 +266,7 @@ fn source_bootstrap(
         }});
         globalThis.lx = Object.freeze({{
           version: '1',
-          env: '{}',
+          env: Object.freeze({{ platform: {}, version: {} }}),
           currentScriptInfo: Object.freeze(Object.assign({{}}, {}, {{ rawScript: {} }})),
           EVENT_NAMES: Object.freeze({{
             inited: 'inited', request: 'request', updateAlert: 'updateAlert'
@@ -330,7 +332,8 @@ fn source_bootstrap(
           }})
         }});
         "#,
-        environment.as_str(),
+        platform_json,
+        version_json,
         metadata_json,
         script_json,
     ))
@@ -602,6 +605,23 @@ new Promise((resolve) => {{
         let url =
             resolve_source_url(SOURCE, SourceEnvironment::Desktop, "kw", "12345", "320k").unwrap();
         assert_eq!(url, "https://example.com/music.flac");
+    }
+
+    #[test]
+    fn exposes_platform_object_to_source_scripts() {
+        let source = r#"
+/**
+ * @name 平台环境测试源
+ */
+const { EVENT_NAMES, on, send, env } = globalThis.lx
+on(EVENT_NAMES.request, async () => `https://example.com/${env.platform}.mp3`)
+send(EVENT_NAMES.inited, {
+  sources: { kw: { name: '测试源', type: 'music', actions: ['musicUrl'], qualitys: ['320k'] } }
+})
+"#;
+        let url =
+            resolve_source_url(source, SourceEnvironment::Mobile, "kw", "12345", "320k").unwrap();
+        assert_eq!(url, "https://example.com/Android.mp3");
     }
 
     #[test]
