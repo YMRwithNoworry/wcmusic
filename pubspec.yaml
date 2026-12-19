@@ -71,7 +71,9 @@ flutter:
   uses-material-design: true
   assets:
     - windows/runner/resources/app_icon.ico
-    - assets/sources/
+    - assets/sources/v261219/优质/三音源融合V9.9.9.js
+    - assets/sources/v261219/优质/星海音乐源 v3.2.23.js
+    - assets/sources/v261219/优质/独家音源-v9.js
 
   # To add assets to your application, add an assets section, like this:
   # assets:
