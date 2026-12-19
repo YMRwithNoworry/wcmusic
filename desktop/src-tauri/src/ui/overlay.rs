@@ -14,6 +14,7 @@ use super::{Desktop, Player};
 
 const DESKTOP_LYRIC_FONT_SCALE: f32 = 0.85;
 const DESKTOP_LYRIC_LINE_TRANSITION: Duration = Duration::from_millis(420);
+const DESKTOP_LYRIC_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
 #[derive(Clone)]
 pub(super) struct Overlay {
@@ -44,6 +45,12 @@ impl Overlay {
         options.titlebar = None;
         options.focus = false;
         options.kind = WindowKind::PopUp;
+        // The lyrics window stays unfocused by design. GPUI defaults inactive
+        // windows to roughly 30 FPS, which makes karaoke and line transitions
+        // visibly stutter. Keep every power-state limit at the 60 FPS interval.
+        options.inactive_frame_interval = Some(DESKTOP_LYRIC_FRAME_INTERVAL);
+        options.low_power_frame_interval = Some(DESKTOP_LYRIC_FRAME_INTERVAL);
+        options.thermal_frame_interval = Some(DESKTOP_LYRIC_FRAME_INTERVAL);
         let can_manipulate_window = overlay_window_can_be_manipulated(style.locked);
         options.is_movable = can_manipulate_window;
         options.is_resizable = can_manipulate_window;
