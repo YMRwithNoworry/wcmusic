@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,7 +15,8 @@ use ely_core::{
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use wcmusic_core::{
-    OnlineSearchChannel, PlatformPlaylist, PlatformRanking, Track, parse_lx_music_backup,
+    OnlineSearchChannel, PlatformPlaylist, PlatformRanking, Track, TrackSource,
+    parse_lx_music_backup,
 };
 
 use crate::lyrics::LyricLine;
@@ -154,6 +156,7 @@ pub(super) struct Desktop {
     seek_dragging: bool,
     seek_preview: Option<f64>,
     request: Option<Task<()>>,
+    download_task: Option<Task<()>>,
     _player_subscription: Subscription,
     _platform_task: Task<()>,
     overlay_pending: bool,
@@ -288,6 +291,7 @@ impl Desktop {
             status: None,
             busy: false,
             request: None,
+            download_task: None,
             request_revision: 0,
             focus: cx.focus_handle(),
             seek_dragging: false,
@@ -1165,6 +1169,36 @@ impl Desktop {
             }
         });
         self.settings = settings;
+        cx.notify();
+    }
+
+    fn download_track(&mut self, track: Track, quality: String, cx: &mut Context<Self>) {
+        if self.download_task.is_some() {
+            self.status = Some("已有歌曲正在下载，请稍候".into());
+            cx.notify();
+            return;
+        }
+        let proxy = self.settings.use_network_proxy;
+        let (scripts, aggregate_sources) = self
+            .state
+            .with_sources(|sources| sources.playback_sources(self.settings.aggregate_sources));
+        let title = track.title.clone();
+        self.status = Some(format!("正在下载《{title}》…"));
+        self.download_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    download_track_to_file(track, &quality, &scripts, aggregate_sources, proxy)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.download_task = None;
+                this.status = Some(match result {
+                    Ok(path) => format!("歌曲已下载到 {}", path.display()),
+                    Err(error) => format!("下载失败：{error}"),
+                });
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -2685,6 +2719,19 @@ impl Desktop {
                         });
                     });
 
+                let download_menu = source::QUALITIES.iter().fold(Menu::new(), |menu, quality| {
+                    let desktop = cx.weak_entity();
+                    let download_track = track.clone();
+                    let quality = (*quality).to_owned();
+                    menu.item(MenuItem::new(quality.clone()).on_click(move |_, cx| {
+                        let _ = desktop.update(cx, |this, cx| {
+                            this.download_track(download_track.clone(), quality.clone(), cx);
+                        });
+                    }))
+                });
+                let download_menu =
+                    MenuItem::submenu("下载", download_menu).icon(IconName::Download);
+
                 let copy_title = track.title.clone();
                 let copy_menu =
                     MenuItem::new("复制歌曲名")
@@ -2702,6 +2749,8 @@ impl Desktop {
                             .into_iter()
                             .fold(Menu::new(), |menu, item| menu.item(item)),
                     ))
+                    .separator()
+                    .item(download_menu)
                     .separator()
                     .item(favorite_menu)
                     .item(copy_menu);
@@ -3364,6 +3413,117 @@ fn format_count(count: u64) -> String {
     } else {
         format!("{count}次播放")
     }
+}
+
+fn download_track_to_file(
+    track: Track,
+    quality: &str,
+    scripts: &[String],
+    aggregate_sources: bool,
+    use_proxy: bool,
+) -> Result<PathBuf, String> {
+    let bytes = if track.source == TrackSource::Local {
+        let path = track
+            .uri
+            .strip_prefix("file:///")
+            .map(|value| value.replace('/', "\\"))
+            .unwrap_or_else(|| track.uri.clone());
+        fs::read(path).map_err(|error| format!("读取本地音频失败：{error}"))?
+    } else {
+        let source_key = crate::source::source_key(track.source);
+        let song_id = track.source_id.as_deref();
+        let mut candidates = Vec::new();
+        if !track.uri.trim().is_empty() {
+            candidates.push(track.uri.clone());
+        }
+        if let (Some(source_key), Some(song_id)) = (source_key, song_id) {
+            for script in scripts {
+                if !aggregate_sources && !candidates.is_empty() {
+                    break;
+                }
+                if let Ok(url) =
+                    crate::source::resolve_url(script, source_key, song_id, quality, use_proxy)
+                {
+                    candidates.push(url);
+                    if !aggregate_sources {
+                        break;
+                    }
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return Err("该歌曲没有可下载的音频地址".into());
+        }
+        let mut last_error = None;
+        let mut downloaded = None;
+        for url in candidates {
+            match crate::audio::download_audio_with_proxy(&url, use_proxy) {
+                Ok(bytes) => {
+                    downloaded = Some(bytes);
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        downloaded.ok_or_else(|| last_error.unwrap_or_else(|| "所有音源都无法下载这首歌".into()))?
+    };
+
+    let directory = download_directory()?;
+    fs::create_dir_all(&directory).map_err(|error| format!("创建下载目录失败：{error}"))?;
+    let extension = download_extension(quality);
+    let stem = sanitize_file_name(&format!("{} - {}", track.title, track.artist));
+    let path = unique_download_path(&directory, &stem, extension);
+    fs::write(&path, bytes).map_err(|error| format!("保存音频失败：{error}"))?;
+    Ok(path)
+}
+
+fn download_directory() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    home.map(|path| path.join("Downloads"))
+        .ok_or_else(|| "无法确定系统下载目录".into())
+}
+
+fn download_extension(quality: &str) -> &'static str {
+    match quality {
+        "flac" | "flac24bit" | "hires" => "flac",
+        "ape" => "ape",
+        "wav" => "wav",
+        _ => "mp3",
+    }
+}
+
+fn sanitize_file_name(value: &str) -> String {
+    let sanitized = value
+        .chars()
+        .map(|character| match character {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            character if character.is_control() => '_',
+            character => character,
+        })
+        .collect::<String>();
+    sanitized.trim().trim_end_matches('.').to_owned()
+}
+
+fn unique_download_path(directory: &std::path::Path, stem: &str, extension: &str) -> PathBuf {
+    let base = if stem.is_empty() {
+        "未命名歌曲"
+    } else {
+        stem
+    };
+    let first = directory.join(format!("{base}.{extension}"));
+    if !first.exists() {
+        return first;
+    }
+    for index in 1.. {
+        let candidate = directory.join(format!("{base} ({index}).{extension}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!()
 }
 
 fn imported_playlist_folder(playlist_id: &str) -> String {
