@@ -12,7 +12,8 @@ use crate::lyrics::{LyricLine, LyricsStyle};
 
 use super::{Desktop, Player};
 
-const DESKTOP_LYRIC_FONT_SCALE: f32 = 0.85;
+// 与洛雪音乐一致，设置中的桌面歌词字号按像素原值绘制。
+const DESKTOP_LYRIC_FONT_SCALE: f32 = 1.0;
 const DESKTOP_LYRIC_LINE_TRANSITION: Duration = Duration::from_millis(420);
 const DESKTOP_LYRIC_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
@@ -1017,8 +1018,9 @@ fn set_native_style(_hwnd: isize, _style: &LyricsStyle, _paused: bool) -> Result
 #[cfg(test)]
 mod tests {
     use super::{
-        LineTransition, fit_overlay_font_size, overlay_can_be_manipulated,
-        overlay_translation_font_size, overlay_window_can_be_manipulated,
+        DESKTOP_LYRIC_FONT_SCALE, LineTransition, fit_overlay_font_size,
+        overlay_can_be_manipulated, overlay_translation_font_size,
+        overlay_window_can_be_manipulated,
     };
     use gpui::px;
     use std::time::{Duration, Instant};
@@ -1112,5 +1114,10 @@ mod tests {
         let font_size = fit_overlay_font_size(px(23.8), px(1.0), px(420.0), true);
 
         assert_eq!(font_size, px(23.8));
+    }
+
+    #[test]
+    fn overlay_font_size_matches_lx_music_default() {
+        assert_eq!(px(20.0 * DESKTOP_LYRIC_FONT_SCALE), px(20.0));
     }
 }
