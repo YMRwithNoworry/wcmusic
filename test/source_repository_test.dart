@@ -186,7 +186,7 @@ void main() {
     );
   });
 
-  testWidgets('packages the built-in Paojiao source asset', (tester) async {
+  testWidgets('packages the bundled source asset', (tester) async {
     final script = await tester.runAsync(
       () => rootBundle.loadString(
         'assets/sources/v261219/优质/三音源融合V9.9.9.js',
@@ -199,8 +199,8 @@ void main() {
     );
 
     final source = (await repository.loadSources()).single;
-    expect(script, contains('@version 0.0.0'));
-    expect(source.version, '0.0.0');
+    expect(script, contains('@version 9.9.9'));
+    expect(source.version, '9.9.9');
     expect(source.id, 'wcmusic-built-in-屿溪-终章');
     expect(source.name, '屿溪-终章');
     expect(source.isBuiltIn, isTrue);
