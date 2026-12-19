@@ -342,7 +342,9 @@ fn start(
         return;
     }
 
-    if track.source == TrackSource::Local {
+    // 匹配到平台信息的本地曲目保留平台 source/source_id 以便加载歌词，
+    // 但只要 uri 指向已存在的本地文件，播放仍然优先读取曲库副本。
+    if track.source == TrackSource::Local || is_existing_local_file(&track.uri) {
         let path = local_track_path(&track.uri);
         let result = fs::metadata(&path)
             .map_err(|error| format!("读取本地音频失败：{error}"))
@@ -946,6 +948,18 @@ fn local_track_path(value: &str) -> PathBuf {
         raw.to_owned()
     };
     PathBuf::from(percent_decode_path(&raw))
+}
+
+fn is_existing_local_file(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("data:")
+    {
+        return false;
+    }
+    fs::metadata(local_track_path(trimmed)).is_ok_and(|metadata| metadata.is_file())
 }
 
 fn percent_decode_path(value: &str) -> String {

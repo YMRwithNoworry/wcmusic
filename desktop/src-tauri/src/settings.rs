@@ -227,6 +227,9 @@ pub struct AppSettings {
     /// 没有这个字段时仍能加载，加载后对应一个空列表。
     #[serde(default)]
     pub saved_tracks: Vec<SavedTrack>,
+    /// 用户导入并复制到应用曲库目录的本地歌曲。
+    #[serde(default)]
+    pub local_tracks: Vec<Track>,
     /// 播放方式（顺序 / 列表循环 / 随机循环 / 单曲循环）。
     /// 旧设置文件没有这个字段时落回顺序播放。
     #[serde(default)]
@@ -250,6 +253,7 @@ impl Default for AppSettings {
             saved_playlists: Vec::new(),
             imported_playlists: Vec::new(),
             saved_tracks: Vec::new(),
+            local_tracks: Vec::new(),
             playback_mode: PlaybackMode::default(),
         }
     }
@@ -437,6 +441,13 @@ impl AppSettings {
     fn path() -> Option<PathBuf> {
         config_dir().map(|dir| dir.join("wcmusic").join("settings.json"))
     }
+}
+
+/// 本地音乐的独立存储目录。导入时会把源文件复制到这里，播放不依赖原文件。
+pub(crate) fn local_music_directory() -> Result<PathBuf, String> {
+    config_dir()
+        .map(|dir| dir.join("wcmusic").join("music"))
+        .ok_or_else(|| "找不到本机数据目录".to_owned())
 }
 
 fn lx_quality_index(value: &str) -> Option<usize> {
@@ -873,6 +884,19 @@ mod tests {
 
         assert!(loaded.dark_theme);
         assert!(loaded.saved_tracks.is_empty());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn round_trips_local_tracks() {
+        let path = temp_path("local-tracks");
+        let mut settings = AppSettings::default();
+        settings.local_tracks.push(sample_track());
+
+        settings.save_to(&path).unwrap();
+        let loaded = AppSettings::load_from(Some(&path)).unwrap();
+
+        assert_eq!(loaded.local_tracks, settings.local_tracks);
         let _ = fs::remove_file(path);
     }
 

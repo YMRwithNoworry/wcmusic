@@ -2,6 +2,7 @@
 
 mod audio;
 mod hotkey;
+mod local_music;
 mod lyrics;
 mod online;
 mod playback;

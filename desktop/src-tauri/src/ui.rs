@@ -54,6 +54,7 @@ const TRACK_FAVORITE_COLUMN_WIDTH: f32 = 24.0;
 enum Page {
     Home,
     Search,
+    Library,
     Rankings,
     Favorites,
     Sources,
@@ -62,9 +63,10 @@ enum Page {
 }
 
 impl Page {
-    const NAV: [(Self, &'static str); 6] = [
+    const NAV: [(Self, &'static str); 7] = [
         (Self::Search, "搜索音乐"),
         (Self::Home, "发现音乐"),
+        (Self::Library, "本地曲库"),
         (Self::Rankings, "排行榜"),
         (Self::Favorites, "我的收藏"),
         (Self::Sources, "音源管理"),
@@ -77,6 +79,7 @@ impl Page {
         match self {
             Self::Home => IconName::Music,
             Self::Search => IconName::Search,
+            Self::Library => IconName::Library,
             Self::Rankings => IconName::ChartLine,
             Self::Favorites => IconName::Heart,
             Self::Sources => IconName::Puzzle,
@@ -1308,6 +1311,55 @@ impl Desktop {
         cx.notify();
     }
 
+    fn import_local_music(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: Some("选择音乐文件或文件夹".into()),
+        });
+        let use_proxy = self.settings.use_network_proxy;
+        self.busy = true;
+        self.status = None;
+        let revision = self.next_request_revision();
+        self.request = Some(cx.spawn(async move |this, cx| {
+            let result = match receiver.await {
+                Ok(Ok(Some(paths))) => {
+                    cx.background_spawn(async move {
+                        crate::local_music::import_paths(&paths, use_proxy)
+                    })
+                    .await
+                }
+                Ok(Ok(None)) => Ok(Vec::new()),
+                Ok(Err(error)) => Err(format!("无法打开文件选择器：{error}")),
+                Err(_) => Err("无法打开文件选择器".into()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if revision != this.request_revision {
+                    return;
+                }
+                match result {
+                    Ok(tracks) if !tracks.is_empty() => {
+                        let count = tracks.len();
+                        let settings = this.state.update_settings(|settings| {
+                            settings.local_tracks.extend(tracks);
+                        });
+                        this.settings = settings;
+                        this.status = Some(format!("已添加 {count} 首本地音乐，并复制到软件曲库"));
+                    }
+                    Ok(_) => {}
+                    Err(error) => this.status = Some(format!("导入本地音乐失败：{error}")),
+                }
+                this.busy = false;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn import_lx_music_backup(&mut self, cx: &mut Context<Self>) {
         if self.lx_importing {
             return;
@@ -1933,6 +1985,53 @@ impl Desktop {
                         .child("输入歌曲名、歌手或专辑进行搜索。"),
                 )
             })
+    }
+
+    fn render_library(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tracks = &self.settings.local_tracks;
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .h(px(36.))
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(format!("本地曲库 · {} 首", tracks.len())),
+                    )
+                    .child(
+                        Button::new("import-local-music")
+                            .icon(IconName::FolderPlus)
+                            .label(if self.busy {
+                                "导入中…"
+                            } else {
+                                "添加本地音乐"
+                            })
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.import_local_music(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().colors.fg_muted)
+                    .child(
+                        "可以选择多个文件或文件夹。导入后会复制到软件曲库，原文件删除后仍可播放。",
+                    ),
+            )
+            .when(tracks.is_empty(), |view| {
+                view.child(
+                    div()
+                        .py_8()
+                        .text_base()
+                        .text_color(cx.theme().colors.fg_muted)
+                        .child("还没有本地音乐，点击右上角添加。"),
+                )
+            })
+            .children(self.track_rows(tracks, "local-library", cx))
     }
 
     fn render_favorites(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3263,6 +3362,7 @@ impl Desktop {
             let page = match self.page {
                 Page::Home => self.render_home(cx).into_any_element(),
                 Page::Search => self.render_search(window, cx).into_any_element(),
+                Page::Library => self.render_library(cx).into_any_element(),
                 Page::Rankings => self.render_rankings(cx).into_any_element(),
                 Page::Favorites => self.render_favorites(cx).into_any_element(),
                 Page::Sources => self.render_sources(cx).into_any_element(),
@@ -3422,7 +3522,7 @@ fn download_track_to_file(
     aggregate_sources: bool,
     use_proxy: bool,
 ) -> Result<PathBuf, String> {
-    let bytes = if track.source == TrackSource::Local {
+    let bytes = if track.source == TrackSource::Local || local_file_exists(&track.uri) {
         let path = track
             .uri
             .strip_prefix("file:///")
@@ -3475,6 +3575,27 @@ fn download_track_to_file(
     let path = unique_download_path(&directory, &stem, extension);
     fs::write(&path, bytes).map_err(|error| format!("保存音频失败：{error}"))?;
     Ok(path)
+}
+
+fn local_file_exists(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("data:")
+    {
+        return false;
+    }
+    let path = trimmed
+        .strip_prefix("file:///")
+        .map(|value| value.replace('/', "\\"))
+        .or_else(|| {
+            trimmed
+                .strip_prefix("file://")
+                .map(|value| value.replace('/', "\\"))
+        })
+        .unwrap_or_else(|| trimmed.to_owned());
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 fn download_directory() -> Result<PathBuf, String> {
