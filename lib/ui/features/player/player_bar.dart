@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/breathing_widget.dart';
 import '../../core/organic_artwork.dart';
+import '../../core/remote_artwork.dart';
 import '../../core/shimmer_gradient.dart';
 import 'playback_mode_button.dart';
 import 'playback_controls.dart';
@@ -40,12 +41,20 @@ class PlayerBar extends StatelessWidget {
                         enabled: viewModel.isPlaying,
                         child: Hero(
                           tag: 'art-${track.id}',
-                          child: OrganicArtwork(
-                            seed: track.id,
-                            size: 56,
-                            playing: viewModel.isPlaying,
-                            artworkUri: track.artworkUri,
-                          ),
+                          child: track.artworkUri == null ||
+                                  track.artworkUri!.isEmpty
+                              ? OrganicArtwork(
+                                  seed: track.id,
+                                  size: 56,
+                                  playing: viewModel.isPlaying,
+                                )
+                              : SizedBox.square(
+                                  dimension: 56,
+                                  child: RemoteArtwork(
+                                    url: track.artworkUri!,
+                                    seed: track.id,
+                                  ),
+                                ),
                         ),
                       ),
                       const SizedBox(width: 14),

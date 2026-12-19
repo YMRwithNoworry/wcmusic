@@ -110,12 +110,13 @@ class ArtworkLoader {
   }
 
   Iterable<Uri> _candidates(String rawUrl) sync* {
-    var original = Uri.parse(rawUrl);
-    if (original.host.endsWith('.music.126.net') && original.scheme == 'http') {
-      original = original.replace(scheme: 'https');
-    }
-    final hosts = <String>[original.host];
-    if (RegExp(r'^p\d+\.music\.126\.net$').hasMatch(original.host)) {
+    final original = Uri.parse(rawUrl);
+    final secure = original.scheme == 'http'
+        ? original.replace(scheme: 'https')
+        : original;
+    final urls = <Uri>[secure, if (secure != original) original];
+    final hosts = <String>[secure.host];
+    if (RegExp(r'^p\d+\.music\.126\.net$').hasMatch(secure.host)) {
       hosts.addAll(const [
         'p1.music.126.net',
         'p2.music.126.net',
@@ -123,16 +124,18 @@ class ArtworkLoader {
       ]);
     }
     final emitted = <String>{};
-    for (final host in hosts) {
-      final queryParameters = {
-        ...original.queryParameters,
-        if (host.endsWith('.music.126.net')) 'param': '600y600',
-      };
-      final uri = original.replace(
-        host: host,
-        queryParameters: queryParameters.isEmpty ? null : queryParameters,
-      );
-      if (emitted.add(uri.toString())) yield uri;
+    for (final base in urls) {
+      for (final host in hosts) {
+        final queryParameters = {
+          ...base.queryParameters,
+          if (host.endsWith('.music.126.net')) 'param': '600y600',
+        };
+        final uri = base.replace(
+          host: host,
+          queryParameters: queryParameters.isEmpty ? null : queryParameters,
+        );
+        if (emitted.add(uri.toString())) yield uri;
+      }
     }
   }
 }

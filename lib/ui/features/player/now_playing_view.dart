@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../../domain/models/track.dart';
 import '../../core/breathing_widget.dart';
 import '../../core/organic_artwork.dart';
+import '../../core/remote_artwork.dart';
 import 'playback_mode_button.dart';
 import 'playback_controls.dart';
 import 'player_view_model.dart';
@@ -119,12 +120,17 @@ class _FocusedPlayer extends StatelessWidget {
                             ),
                           ],
                         ),
-                        child: OrganicArtwork(
-                          seed: track.id,
-                          size: artworkSize,
-                          playing: viewModel.isPlaying,
-                          artworkUri: track.artworkUri,
-                        ),
+                        child: track.artworkUri == null ||
+                                track.artworkUri!.isEmpty
+                            ? OrganicArtwork(
+                                seed: track.id,
+                                size: artworkSize,
+                                playing: viewModel.isPlaying,
+                              )
+                            : RemoteArtwork(
+                                url: track.artworkUri!,
+                                seed: track.id,
+                              ),
                       ),
                     ),
                   ),
@@ -269,12 +275,17 @@ class _DynamicArtworkBackdropState extends State<_DynamicArtworkBackdrop>
           );
         },
         child: SizedBox.expand(
-          child: OrganicArtwork(
-            seed: widget.track.id,
-            size: double.infinity,
-            playing: true,
-            artworkUri: widget.track.artworkUri,
-          ),
+          child: widget.track.artworkUri == null ||
+                  widget.track.artworkUri!.isEmpty
+              ? OrganicArtwork(
+                  seed: widget.track.id,
+                  size: double.infinity,
+                  playing: true,
+                )
+              : RemoteArtwork(
+                  url: widget.track.artworkUri!,
+                  seed: widget.track.id,
+                ),
         ),
       ),
     );

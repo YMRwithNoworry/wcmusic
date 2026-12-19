@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../../domain/models/track.dart';
 import '../../core/organic_artwork.dart';
 import '../../core/page_scaffold.dart';
+import '../../core/remote_artwork.dart';
 import '../../core/track_favorite_menu.dart';
 import '../player/player_view_model.dart';
 
@@ -220,7 +221,15 @@ class _TrackRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
         child: Row(
           children: [
-            OrganicArtwork(seed: track.id, size: 48),
+            track.artworkUri == null || track.artworkUri!.isEmpty
+                ? OrganicArtwork(seed: track.id, size: 48)
+                : SizedBox.square(
+                    dimension: 48,
+                    child: RemoteArtwork(
+                      url: track.artworkUri!,
+                      seed: track.id,
+                    ),
+                  ),
             const SizedBox(width: 14),
             Expanded(
               flex: 3,

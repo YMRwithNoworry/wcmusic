@@ -445,11 +445,13 @@ class _Featured extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 660;
-        final art = OrganicArtwork(
-          seed: track.id,
-          size: compact ? constraints.maxWidth : 300,
-          playing: viewModel.isPlaying,
-        );
+        final art = track.artworkUri == null || track.artworkUri!.isEmpty
+            ? OrganicArtwork(
+                seed: track.id,
+                size: compact ? constraints.maxWidth : 300,
+                playing: viewModel.isPlaying,
+              )
+            : RemoteArtwork(url: track.artworkUri!, seed: track.id);
         final copy = Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
