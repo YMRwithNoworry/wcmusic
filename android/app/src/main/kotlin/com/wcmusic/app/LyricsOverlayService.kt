@@ -33,6 +33,7 @@ class LyricsOverlayService : Service() {
         const val ACTION_HIDE = "com.wcmusic.app.lyrics.HIDE"
         const val EXTRA_TITLE = "title"
         const val EXTRA_CURRENT_LINE = "currentLine"
+        const val EXTRA_NEXT_LINE = "nextLine"
         const val EXTRA_LINES = "lines"
         const val EXTRA_CURRENT_INDEX = "currentIndex"
         const val EXTRA_LINE_PROGRESS = "lineProgress"
