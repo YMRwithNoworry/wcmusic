@@ -1406,6 +1406,21 @@ impl Desktop {
                                     .map(|playlist| playlist.tracks.len())
                                     .sum::<usize>();
                                 for playlist in backup.playlists {
+                                    let folder = playlist.name.clone();
+                                    this.settings
+                                        .saved_tracks
+                                        .retain(|saved| {
+                                            saved.folder != folder
+                                                && saved.folder
+                                                    != imported_playlist_folder(&playlist.id)
+                                        });
+                                    this.settings.saved_tracks.extend(
+                                        playlist
+                                            .tracks
+                                            .iter()
+                                            .cloned()
+                                            .map(|track| SavedTrack::new(folder.clone(), track)),
+                                    );
                                     match this
                                         .settings
                                         .imported_playlists
@@ -1414,6 +1429,9 @@ impl Desktop {
                                     {
                                         Some(current) => *current = playlist,
                                         None => this.settings.imported_playlists.push(playlist),
+                                    }
+                                    if !this.folders.contains(&folder) {
+                                        this.folders.push(folder);
                                     }
                                 }
                                 this.apply_imported_settings(window, cx);
@@ -2044,16 +2062,13 @@ impl Desktop {
         let selected_label = imported_playlist
             .map(|playlist| playlist.name.clone())
             .unwrap_or_else(|| selected.clone());
-        let tracks = imported_playlist
-            .map(|playlist| playlist.tracks.clone())
-            .unwrap_or_else(|| {
-                self.settings
-                    .saved_tracks
-                    .iter()
-                    .filter(|saved| &saved.folder == selected)
-                    .map(|saved| saved.track.clone())
-                    .collect()
-            });
+        let tracks = self
+            .settings
+            .saved_tracks
+            .iter()
+            .filter(|saved| &saved.folder == selected)
+            .map(|saved| saved.track.clone())
+            .collect::<Vec<_>>();
         h_flex()
             .flex_1()
             .min_h_0()
@@ -2090,49 +2105,6 @@ impl Desktop {
                                 cx.notify();
                             }))
                     }))
-                    .when(!self.settings.imported_playlists.is_empty(), |view| {
-                        view.child(
-                            div()
-                                .px_2()
-                                .pt_3()
-                                .pb_1()
-                                .text_sm()
-                                .text_color(cx.theme().colors.fg_muted)
-                                .child("洛雪导入歌单"),
-                        )
-                        .children(
-                            self.settings.imported_playlists.iter().map(|playlist| {
-                                let folder = imported_playlist_folder(&playlist.id);
-                                let active = selected == &folder;
-                                Button::new(format!("imported-playlist-{}", playlist.id))
-                                    .ghost()
-                                    .large()
-                                    .flex_shrink_0()
-                                    .text_size(px(16.))
-                                    .w_full()
-                                    .justify_start()
-                                    .icon(IconName::List)
-                                    .child(div().flex_1().min_w_0().truncate().child(format!(
-                                        "{} · {} 首",
-                                        playlist.name,
-                                        playlist.tracks.len()
-                                    )))
-                                    .when(active, |button| {
-                                        button.custom(
-                                            ButtonStyle::new(cx)
-                                                .color(cx.theme().colors.selection)
-                                                .foreground(cx.theme().colors.accent)
-                                                .hover(cx.theme().colors.selection)
-                                                .active(cx.theme().colors.selection),
-                                        )
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.favorite_folder = folder.clone();
-                                        cx.notify();
-                                    }))
-                            }),
-                        )
-                    }),
             )
             .child(
                 v_flex()
@@ -2162,20 +2134,11 @@ impl Desktop {
                                             let folder = this.favorite_folder.clone();
                                             let tracks = this
                                                 .settings
-                                                .imported_playlists
+                                                .saved_tracks
                                                 .iter()
-                                                .find(|playlist| {
-                                                    imported_playlist_folder(&playlist.id) == folder
-                                                })
-                                                .map(|playlist| playlist.tracks.clone())
-                                                .unwrap_or_else(|| {
-                                                    this.settings
-                                                        .saved_tracks
-                                                        .iter()
-                                                        .filter(|saved| saved.folder == folder)
-                                                        .map(|saved| saved.track.clone())
-                                                        .collect::<Vec<_>>()
-                                                });
+                                                .filter(|saved| saved.folder == folder)
+                                                .map(|saved| saved.track.clone())
+                                                .collect::<Vec<_>>();
                                             this.play_tracks(tracks.into(), 0, cx);
                                         })),
                                 )
