@@ -171,13 +171,13 @@ impl SavedPlaylist {
     }
 }
 
-/// 收藏到「试听列表 / 我的收藏 / 最近播放 / 通勤」四个文件夹的歌曲。
+/// 收藏到文件夹的歌曲。
 ///
 /// 和 [`SavedPlaylist`] 一样只保存平台返回的歌曲摘要，重启后「爱听的」页
 /// 仍能按文件夹展示这些歌，并复用现有的播放流程再次点播。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SavedTrack {
-    /// 所在的文件夹，取值为 `PLAYLIST_FOLDERS` 之一。
+    /// 收藏文件夹名称。
     pub folder: String,
     pub track: Track,
 }
@@ -222,6 +222,7 @@ pub struct AppSettings {
     /// Imported local playlists, including playlists restored from LX Music backups.
     #[serde(default)]
     pub imported_playlists: Vec<Playlist>,
+    pub folders: Vec<String>,
     /// 收藏到「爱听的」各文件夹的歌曲。
     /// `#[serde(default)]`（叠加结构体上的同名属性）保证旧 settings.json
     /// 没有这个字段时仍能加载，加载后对应一个空列表。
@@ -252,6 +253,12 @@ impl Default for AppSettings {
             use_network_proxy: false,
             saved_playlists: Vec::new(),
             imported_playlists: Vec::new(),
+            folders: vec![
+                "试听列表".into(),
+                "我的收藏".into(),
+                "最近播放".into(),
+                "通勤".into(),
+            ],
             saved_tracks: Vec::new(),
             local_tracks: Vec::new(),
             playback_mode: PlaybackMode::default(),
@@ -260,6 +267,49 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    pub fn import_playlist(&mut self, playlist: Playlist) {
+        self.merge_folder(&playlist, false);
+        match self
+            .imported_playlists
+            .iter_mut()
+            .find(|item| item.id == playlist.id)
+        {
+            Some(current) => *current = playlist,
+            None => self.imported_playlists.push(playlist),
+        }
+    }
+
+    fn merge_folder(&mut self, playlist: &Playlist, migrating: bool) {
+        let folder = &playlist.name;
+        if !self.folders.contains(folder) {
+            self.folders.push(folder.clone());
+        }
+        let legacy = format!("lxmusic-folder:{}", playlist.id);
+        let mut seen = std::collections::HashSet::new();
+        let key = |track: &Track| (std::mem::discriminant(&track.source), track.id.clone());
+        self.saved_tracks.retain_mut(|saved| {
+            if saved.folder == legacy {
+                saved.folder = folder.clone();
+            }
+            saved.folder != *folder || seen.insert(key(&saved.track))
+        });
+        // 上一版已经合并过的歌单保留用户的取消收藏操作。
+        if migrating
+            && playlist
+                .tracks
+                .iter()
+                .any(|track| seen.contains(&key(track)))
+        {
+            return;
+        }
+        for track in &playlist.tracks {
+            if seen.insert(key(track)) {
+                self.saved_tracks
+                    .push(SavedTrack::new(folder.clone(), track.clone()));
+            }
+        }
+    }
+
     pub fn load() -> Self {
         Self::load_from(Self::path().as_deref()).unwrap_or_default()
     }
@@ -269,7 +319,19 @@ impl AppSettings {
         let data = fs::read_to_string(path).ok()?;
         let mut value: serde_json::Value = serde_json::from_str(&data).ok()?;
         migrate_legacy_lyrics(&mut value);
+        let legacy_folders = value.get("folders").is_none();
         let mut settings: Self = serde_json::from_value(value).ok()?;
+        if legacy_folders {
+            for playlist in std::mem::take(&mut settings.imported_playlists) {
+                settings.merge_folder(&playlist, true);
+                settings.imported_playlists.push(playlist);
+            }
+            for saved in &settings.saved_tracks {
+                if !settings.folders.contains(&saved.folder) {
+                    settings.folders.push(saved.folder.clone());
+                }
+            }
+        }
         // A corrupted or future file should never make selectors go out of
         // bounds or render unreadable lyrics.
         settings.quality_index = settings.quality_index.min(2);
@@ -837,6 +899,42 @@ mod tests {
         let loaded = AppSettings::load_from(Some(&path)).unwrap();
 
         assert_eq!(loaded.imported_playlists, settings.imported_playlists);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn legacy_folders_survive_restart_and_respect_removals() {
+        let path = temp_path("legacy-folders");
+        let mut settings = AppSettings::default();
+        let playlist = wcmusic_core::Playlist {
+            id: "lxmusic-test".into(),
+            name: "导入的歌单".into(),
+            description: String::new(),
+            tracks: vec![sample_track()],
+        };
+        settings.imported_playlists.push(playlist.clone());
+        let mut legacy = serde_json::to_value(settings).unwrap();
+        legacy.as_object_mut().unwrap().remove("folders");
+        fs::write(&path, legacy.to_string()).unwrap();
+        let mut loaded = AppSettings::load_from(Some(&path)).unwrap();
+        assert!(loaded.folders.contains(&playlist.name));
+        assert!(loaded.saved_tracks[0].matches(&playlist.name, &sample_track()));
+        loaded.saved_tracks.clear();
+        loaded.save_to(&path).unwrap();
+        let mut restored = AppSettings::load_from(Some(&path)).unwrap();
+        assert!(restored.saved_tracks.is_empty());
+        assert!(restored.folders.contains(&playlist.name));
+
+        let mut existing = sample_track();
+        existing.id = "other".into();
+        restored
+            .saved_tracks
+            .push(SavedTrack::new(playlist.name.clone(), existing.clone()));
+        restored.import_playlist(playlist.clone());
+        restored.import_playlist(playlist.clone());
+        assert_eq!(restored.saved_tracks.len(), 2);
+        assert!(restored.saved_tracks[0].matches(&playlist.name, &existing));
+        assert_eq!(restored.folders, loaded.folders);
         let _ = fs::remove_file(path);
     }
 

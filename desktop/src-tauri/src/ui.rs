@@ -150,7 +150,6 @@ pub(super) struct Desktop {
     playlist_tracks: Vec<Track>,
     playlist_page: usize,
     favorite_folder: String,
-    folders: Vec<String>,
     sources: Vec<SourceView>,
     status: Option<String>,
     busy: bool,
@@ -284,12 +283,6 @@ impl Desktop {
             playlist_tracks: Vec::new(),
             playlist_page: 1,
             favorite_folder: "我的收藏".into(),
-            folders: vec![
-                "试听列表".into(),
-                "我的收藏".into(),
-                "最近播放".into(),
-                "通勤".into(),
-            ],
             sources: Vec::new(),
             status: None,
             busy: false,
@@ -1406,33 +1399,7 @@ impl Desktop {
                                     .map(|playlist| playlist.tracks.len())
                                     .sum::<usize>();
                                 for playlist in backup.playlists {
-                                    let folder = playlist.name.clone();
-                                    this.settings
-                                        .saved_tracks
-                                        .retain(|saved| {
-                                            saved.folder != folder
-                                                && saved.folder
-                                                    != imported_playlist_folder(&playlist.id)
-                                        });
-                                    this.settings.saved_tracks.extend(
-                                        playlist
-                                            .tracks
-                                            .iter()
-                                            .cloned()
-                                            .map(|track| SavedTrack::new(folder.clone(), track)),
-                                    );
-                                    match this
-                                        .settings
-                                        .imported_playlists
-                                        .iter_mut()
-                                        .find(|current| current.id == playlist.id)
-                                    {
-                                        Some(current) => *current = playlist,
-                                        None => this.settings.imported_playlists.push(playlist),
-                                    }
-                                    if !this.folders.contains(&folder) {
-                                        this.folders.push(folder);
-                                    }
+                                    this.settings.import_playlist(playlist);
                                 }
                                 this.apply_imported_settings(window, cx);
                                 this.status = Some(format!(
@@ -2054,14 +2021,6 @@ impl Desktop {
 
     fn render_favorites(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = &self.favorite_folder;
-        let imported_playlist = self
-            .settings
-            .imported_playlists
-            .iter()
-            .find(|playlist| imported_playlist_folder(&playlist.id) == *selected);
-        let selected_label = imported_playlist
-            .map(|playlist| playlist.name.clone())
-            .unwrap_or_else(|| selected.clone());
         let tracks = self
             .settings
             .saved_tracks
@@ -2081,7 +2040,7 @@ impl Desktop {
                     .pr_2()
                     .border_r_1()
                     .border_color(cx.theme().colors.border)
-                    .children(self.folders.iter().cloned().map(|folder| {
+                    .children(self.settings.folders.iter().cloned().map(|folder| {
                         let active = &folder == selected;
                         Button::new(format!("folder-{folder}"))
                             .ghost()
@@ -2125,7 +2084,7 @@ impl Desktop {
                                     .truncate()
                                     .text_base()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(selected_label.clone()),
+                                    .child(selected.clone()),
                             )
                             .when(!tracks.is_empty(), |view| {
                                 view.child(
@@ -2741,6 +2700,7 @@ impl Desktop {
                 });
 
                 let folder_menu = self
+                    .settings
                     .folders
                     .iter()
                     .cloned()
@@ -2969,7 +2929,7 @@ impl Desktop {
 
         let favorite_menu_owner = cx.weak_entity();
         let favorite_menu = current.cloned().map(|track| {
-            self.folders
+            self.settings.folders
                 .iter()
                 .cloned()
                 .fold(Menu::new(), |menu, folder| {
@@ -3613,10 +3573,6 @@ fn unique_download_path(directory: &std::path::Path, stem: &str, extension: &str
         }
     }
     unreachable!()
-}
-
-fn imported_playlist_folder(playlist_id: &str) -> String {
-    format!("lxmusic-folder:{playlist_id}")
 }
 
 fn playlist_artwork_key(playlist: &PlatformPlaylist) -> String {
