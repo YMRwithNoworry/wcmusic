@@ -2090,7 +2090,8 @@ impl Desktop {
                             .text_size(px(16.))
                             .w_full()
                             .justify_start()
-                            .label(folder.clone())
+                            .tooltip(folder.clone())
+                            .child(div().flex_1().min_w_0().truncate().child(folder.clone()))
                             .when(active, |button| {
                                 button.custom(
                                     ButtonStyle::new(cx)
@@ -2119,6 +2120,9 @@ impl Desktop {
                             .justify_between()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_base()
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(selected_label.clone()),
@@ -2126,6 +2130,7 @@ impl Desktop {
                             .when(!tracks.is_empty(), |view| {
                                 view.child(
                                     Button::new("play-folder")
+                                        .flex_shrink_0()
                                         .ghost()
                                         .small()
                                         .icon(IconName::Play)
