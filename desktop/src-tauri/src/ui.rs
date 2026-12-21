@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use ely_core::{
     forms::{Input, InputEvent, Slider, TextInput},
-    layout::ScrollArea,
+    layout::{ScrollArea, Scrollbar},
     menus::{ContextMenu, Menu, MenuItem},
     primitives::{FocusScope, Icon, IconName},
     shell::{WindowControls, drag_region},
@@ -94,7 +94,7 @@ struct PageSnapshot {
     selected_playlist: Option<PlatformPlaylist>,
     playlist_tracks: Vec<Track>,
     selected_ranking: Option<PlatformRanking>,
-    ranking_tracks: Vec<Track>,
+    ranking_tracks: Arc<[Track]>,
     status: Option<String>,
 }
 
@@ -103,6 +103,8 @@ enum MouseScrollRegion {
     Lyrics,
     Preferences,
     PlaylistDetail,
+    Rankings,
+    RankingTracks,
     Page,
 }
 
@@ -124,9 +126,10 @@ pub(super) struct Desktop {
     preferences_scroll: ScrollHandle,
     playlist_detail_scroll: ScrollHandle,
     page_scroll: ScrollHandle,
+    rankings_scroll: UniformListScrollHandle,
+    ranking_tracks_scroll: UniformListScrollHandle,
     now_playing_lyrics_scroll_target_y: Option<f32>,
     mouse_scroll_animations: Vec<MouseScrollAnimation>,
-    _mouse_scroll_animation_task: Option<Task<()>>,
     mouse_scroll_animation_running: bool,
     now_playing_lyrics_following: bool,
     lyrics_scroll_interaction_active: bool,
@@ -141,7 +144,7 @@ pub(super) struct Desktop {
     channel: OnlineSearchChannel,
     search_results: Vec<Track>,
     rankings: Vec<PlatformRanking>,
-    ranking_tracks: Vec<Track>,
+    ranking_tracks: Arc<[Track]>,
     selected_ranking: Option<PlatformRanking>,
     playlists: Vec<PlatformPlaylist>,
     artwork: HashMap<String, Arc<PathBuf>>,
@@ -150,6 +153,7 @@ pub(super) struct Desktop {
     playlist_tracks: Vec<Track>,
     playlist_page: usize,
     favorite_folder: String,
+    saved_folders: HashMap<String, HashSet<String>>,
     sources: Vec<SourceView>,
     status: Option<String>,
     busy: bool,
@@ -249,6 +253,7 @@ impl Desktop {
         let channel = OnlineSearchChannel::Kuwo;
         let mut app = Self {
             state,
+            saved_folders: saved_folder_index(&settings),
             settings,
             platform,
             main_window,
@@ -257,9 +262,10 @@ impl Desktop {
             preferences_scroll,
             playlist_detail_scroll,
             page_scroll,
+            rankings_scroll: UniformListScrollHandle::new(),
+            ranking_tracks_scroll: UniformListScrollHandle::new(),
             now_playing_lyrics_scroll_target_y: None,
             mouse_scroll_animations: Vec::new(),
-            _mouse_scroll_animation_task: None,
             mouse_scroll_animation_running: false,
             now_playing_lyrics_following: true,
             lyrics_scroll_interaction_active: false,
@@ -274,7 +280,7 @@ impl Desktop {
             channel,
             search_results: Vec::new(),
             rankings: Vec::new(),
-            ranking_tracks: Vec::new(),
+            ranking_tracks: Arc::default(),
             selected_ranking: None,
             playlists: Vec::new(),
             artwork: HashMap::new(),
@@ -452,6 +458,18 @@ impl Desktop {
             )];
         }
 
+        if self.page == Page::Rankings && self.selected_playlist.is_none() {
+            return vec![
+                (
+                    MouseScrollRegion::Rankings,
+                    self.rankings_scroll.0.borrow().base_handle.clone(),
+                ),
+                (
+                    MouseScrollRegion::RankingTracks,
+                    self.ranking_tracks_scroll.0.borrow().base_handle.clone(),
+                ),
+            ];
+        }
         let mut regions = Vec::with_capacity(2);
         if self.page == Page::Settings {
             regions.push((
@@ -505,6 +523,10 @@ impl Desktop {
             let current_target_y = self.current_mouse_scroll_target(region, offset_y);
             let target_y = mouse_scroll_target(current_target_y, delta_y, max_y);
             if (target_y - current_target_y).abs() < 0.01 {
+                // Don't let native scrolling jump ahead of an animation nearing the edge.
+                if (offset_y - target_y).abs() >= 0.01 {
+                    return true;
+                }
                 continue;
             }
 
@@ -537,7 +559,7 @@ impl Desktop {
                 });
             }
 
-            self.start_mouse_scroll_animation(cx);
+            self.start_mouse_scroll_animation(window, cx);
             return true;
         }
 
@@ -592,53 +614,36 @@ impl Desktop {
         }
     }
 
-    fn start_mouse_scroll_animation(&mut self, cx: &mut Context<Self>) {
+    fn start_mouse_scroll_animation(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.mouse_scroll_animation_running {
             return;
         }
-
-        // 在 GPUI 任务中更新滚动状态，避免 canvas 绘制回调与鼠标事件回调
-        // 同时借用滚动动画容器而触发 RefCell 重入崩溃。
         self.mouse_scroll_animation_running = true;
-        self._mouse_scroll_animation_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let keep_animating = this
-                    .update(cx, |this, cx| {
-                        let now = Instant::now();
-                        this.mouse_scroll_animations.retain_mut(|animation| {
-                            let max_y =
-                                finite_scroll_value(animation.handle.max_offset().y.as_f32())
-                                    .max(0.0);
-                            let target_y = mouse_scroll_target(animation.target_y, 0.0, max_y);
-                            let elapsed = now.saturating_duration_since(animation.started_at);
-                            let progress = (elapsed.as_secs_f32()
-                                / MOUSE_WHEEL_SCROLL_DURATION.as_secs_f32())
-                            .clamp(0.0, 1.0);
-                            let offset = animation.handle.offset();
-                            animation.handle.set_offset(point(
-                                px(finite_scroll_value(offset.x.as_f32())),
-                                px(mouse_scroll_offset(animation.from_y, target_y, progress)),
-                            ));
-                            progress < 1.0
-                        });
-
-                        if this.mouse_scroll_animations.is_empty() {
-                            this.mouse_scroll_animation_running = false;
-                            false
-                        } else {
-                            cx.notify();
-                            true
-                        }
-                    })
-                    .unwrap_or(false);
-                if !keep_animating {
-                    break;
+        let desktop = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = desktop.update(cx, |this, cx| {
+                this.mouse_scroll_animation_running = false;
+                if this.mouse_scroll_animations.is_empty() {
+                    return;
                 }
-            }
-        }));
+                let now = Instant::now();
+                this.mouse_scroll_animations.retain_mut(|animation| {
+                    let max_y = animation.handle.max_offset().y.as_f32();
+                    let target_y = mouse_scroll_target(animation.target_y, 0.0, max_y);
+                    let elapsed = now.saturating_duration_since(animation.started_at);
+                    let progress =
+                        elapsed.as_secs_f32() / MOUSE_WHEEL_SCROLL_DURATION.as_secs_f32();
+                    let mut offset = animation.handle.offset();
+                    offset.y = px(mouse_scroll_offset(animation.from_y, target_y, progress));
+                    animation.handle.set_offset(offset);
+                    progress < 1.0
+                });
+                cx.notify();
+                if !this.mouse_scroll_animations.is_empty() {
+                    this.start_mouse_scroll_animation(window, cx);
+                }
+            });
+        });
     }
 
     fn mouse_scroll_controller(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -974,7 +979,7 @@ impl Desktop {
                                 }
                             }
                             this.selected_ranking = None;
-                            this.ranking_tracks.clear();
+                            this.ranking_tracks = Arc::default();
                         }
                         Err(error) => this.status = Some(error),
                     }
@@ -986,8 +991,11 @@ impl Desktop {
     }
 
     fn open_ranking(&mut self, ranking: PlatformRanking, cx: &mut Context<Self>) {
+        self.mouse_scroll_animations
+            .retain(|animation| animation.region != MouseScrollRegion::RankingTracks);
+        self.ranking_tracks_scroll = UniformListScrollHandle::new();
         self.selected_ranking = Some(ranking.clone());
-        self.ranking_tracks.clear();
+        self.ranking_tracks = Arc::default();
         self.busy = true;
         self.status = None;
         let proxy = self.settings.use_network_proxy;
@@ -999,7 +1007,7 @@ impl Desktop {
             let _ = this.update(cx, |this, cx| {
                 if request_revision == this.request_revision {
                     match result {
-                        Ok(items) => this.ranking_tracks = items,
+                        Ok(items) => this.ranking_tracks = items.into(),
                         Err(error) => this.status = Some(error),
                     }
                     this.busy = false;
@@ -1081,7 +1089,7 @@ impl Desktop {
         self.selected_playlist = None;
         self.playlist_tracks.clear();
         self.selected_ranking = None;
-        self.ranking_tracks.clear();
+        self.ranking_tracks = Arc::default();
         match page {
             Page::Home if self.playlists.is_empty() => self.load_playlists(false, cx),
             Page::Rankings if self.rankings.is_empty() => self.load_rankings(cx),
@@ -1151,6 +1159,7 @@ impl Desktop {
             }
         });
         self.settings = settings;
+        self.saved_folders = saved_folder_index(&self.settings);
         cx.notify();
     }
 
@@ -1165,6 +1174,7 @@ impl Desktop {
             }
         });
         self.settings = settings;
+        self.saved_folders = saved_folder_index(&self.settings);
         cx.notify();
     }
 
@@ -1232,7 +1242,7 @@ impl Desktop {
         self.playlist_page = 1;
         self.playlists.clear();
         self.rankings.clear();
-        self.ranking_tracks.clear();
+        self.ranking_tracks = Arc::default();
         self.selected_ranking = None;
         self.selected_playlist = None;
         self.playlist_tracks.clear();
@@ -1401,6 +1411,7 @@ impl Desktop {
                                 for playlist in backup.playlists {
                                     this.settings.import_playlist(playlist);
                                 }
+                                this.saved_folders = saved_folder_index(&this.settings);
                                 this.apply_imported_settings(window, cx);
                                 this.status = Some(format!(
                                     "已导入 {settings_count} 项设置、{playlist_count} 个歌单，共 {track_count} 首歌曲"
@@ -1763,9 +1774,67 @@ impl Desktop {
             })
     }
 
+    fn ranking_button(&self, ranking: PlatformRanking, cx: &mut Context<Self>) -> Button {
+        let active = self
+            .selected_ranking
+            .as_ref()
+            .is_some_and(|selected| selected.id == ranking.id);
+        let artwork = self.artwork.get(&ranking_artwork_key(&ranking)).cloned();
+        let has_artwork = artwork.is_some();
+        let name = ranking.name.clone();
+        Button::new(format!("ranking-{}", ranking.id))
+            .ghost()
+            .h(px(52.))
+            .flex_shrink_0()
+            .w_full()
+            .justify_start()
+            .when(active, |button| {
+                button.custom(
+                    ButtonStyle::new(cx)
+                        .color(cx.theme().colors.selection)
+                        .foreground(cx.theme().colors.accent)
+                        .hover(cx.theme().colors.selection)
+                        .active(cx.theme().colors.selection),
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .size_10()
+                            .flex_shrink_0()
+                            .rounded(px(4.))
+                            .overflow_hidden()
+                            .bg(cx.theme().colors.sunken)
+                            .when_some(artwork, |view, path| {
+                                view.child(
+                                    img(path.as_ref().clone())
+                                        .size_full()
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                            })
+                            .when(!has_artwork, |view| {
+                                view.items_center().justify_center().child(
+                                    Icon::new(IconName::ChartLine)
+                                        .size(IconSize::Sm)
+                                        .color(cx.theme().colors.fg_muted),
+                                )
+                            }),
+                    )
+                    .child(div().flex_1().truncate().child(name)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.open_ranking(ranking.clone(), cx)))
+    }
+
     fn render_rankings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tracks = &self.ranking_tracks;
         h_flex()
+            .min_w_0()
+            .px(px(14.))
+            .py(px(10.))
             .flex_1()
             .min_h_0()
             .items_stretch()
@@ -1790,62 +1859,16 @@ impl Desktop {
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.load_rankings(cx))),
                     )
-                    .children(self.rankings.iter().cloned().map(|ranking| {
-                        let active = self
-                            .selected_ranking
-                            .as_ref()
-                            .is_some_and(|selected| selected.id == ranking.id);
-                        let artwork = self.artwork.get(&ranking_artwork_key(&ranking)).cloned();
-                        let has_artwork = artwork.is_some();
-                        let name = ranking.name.clone();
-                        Button::new(format!("ranking-{}", ranking.id))
-                            .ghost()
-                            .h(px(52.))
-                            .flex_shrink_0()
-                            .w_full()
-                            .justify_start()
-                            .when(active, |button| {
-                                button.custom(
-                                    ButtonStyle::new(cx)
-                                        .color(cx.theme().colors.selection)
-                                        .foreground(cx.theme().colors.accent)
-                                        .hover(cx.theme().colors.selection)
-                                        .active(cx.theme().colors.selection),
-                                )
-                            })
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .size_10()
-                                            .flex_shrink_0()
-                                            .rounded(px(4.))
-                                            .overflow_hidden()
-                                            .bg(cx.theme().colors.sunken)
-                                            .when_some(artwork, |view, path| {
-                                                view.child(
-                                                    img(path.as_ref().clone())
-                                                        .size_full()
-                                                        .object_fit(ObjectFit::Contain),
-                                                )
-                                            })
-                                            .when(!has_artwork, |view| {
-                                                view.items_center().justify_center().child(
-                                                    Icon::new(IconName::ChartLine)
-                                                        .size(IconSize::Sm)
-                                                        .color(cx.theme().colors.fg_muted),
-                                                )
-                                            }),
-                                    )
-                                    .child(div().flex_1().truncate().child(name)),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_ranking(ranking.clone(), cx)
-                            }))
-                    })),
+                    .child(ranking_list(
+                        "rankings",
+                        self.rankings.len(),
+                        &self.rankings_scroll,
+                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .map(|index| this.ranking_button(this.rankings[index].clone(), cx))
+                                .collect()
+                        }),
+                    )),
             )
             .child(
                 v_flex()
@@ -1873,16 +1896,22 @@ impl Desktop {
                                         .label("播放全部")
                                         .tooltip(format!("播放全部，{} 首", tracks.len()))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.play_tracks(
-                                                this.ranking_tracks.clone().into(),
-                                                0,
-                                                cx,
-                                            )
+                                            this.play_tracks(this.ranking_tracks.clone(), 0, cx)
                                         })),
                                 ),
                         )
                     })
-                    .children(self.track_rows(tracks, "ranking", cx))
+                    .when(!tracks.is_empty(), |view| {
+                        let queue = tracks.clone();
+                        view.child(ranking_list(
+                            "ranking-tracks",
+                            tracks.len(),
+                            &self.ranking_tracks_scroll,
+                            cx.processor(move |this, range, _, cx| {
+                                this.track_row_range(&queue, range, "ranking", cx)
+                            }),
+                        ))
+                    })
                     .when(tracks.is_empty() && !self.busy, |view| {
                         view.child(
                             div()
@@ -2064,7 +2093,7 @@ impl Desktop {
                                 this.favorite_folder = folder.clone();
                                 cx.notify();
                             }))
-                    }))
+                    })),
             )
             .child(
                 v_flex()
@@ -2660,19 +2689,24 @@ impl Desktop {
         namespace: &'static str,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let queue: Arc<[Track]> = tracks.into();
+        self.track_row_range(&Arc::from(tracks), 0..tracks.len(), namespace, cx)
+    }
+
+    fn track_row_range(
+        &self,
+        queue: &Arc<[Track]>,
+        range: std::ops::Range<usize>,
+        namespace: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let is_search = namespace == "search";
-        tracks
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(index, track)| {
+        range
+            .map(|index| {
+                let track = queue[index].clone();
                 let id = format!("{:?}-{}", track.source, track.id);
-                let favorite = self.settings.saved_tracks.iter().any(|saved| {
-                    saved.folder == self.favorite_folder
-                        && saved.track.source == track.source
-                        && saved.track.id == track.id
-                });
+                let folders = self.saved_folders.get(&id);
+                let is_saved = |folder: &str| folders.is_some_and(|names| names.contains(folder));
+                let favorite = is_saved(&self.favorite_folder);
                 let title = track.title.clone();
                 let artist = track.artist.clone();
                 let album = track.album.clone();
@@ -2705,11 +2739,7 @@ impl Desktop {
                     .iter()
                     .cloned()
                     .map(|folder| {
-                        let already_saved = self
-                            .settings
-                            .saved_tracks
-                            .iter()
-                            .any(|saved| saved.matches(&folder, &track));
+                        let already_saved = is_saved(&folder);
                         let desktop = cx.weak_entity();
                         let saved_track = track.clone();
                         MenuItem::new(folder.clone())
@@ -2929,7 +2959,8 @@ impl Desktop {
 
         let favorite_menu_owner = cx.weak_entity();
         let favorite_menu = current.cloned().map(|track| {
-            self.settings.folders
+            self.settings
+                .folders
                 .iter()
                 .cloned()
                 .fold(Menu::new(), |menu, folder| {
@@ -3263,7 +3294,9 @@ impl Desktop {
             })
     }
     fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.page == Page::NowPlaying && self.selected_playlist.is_none() {
+        if matches!(self.page, Page::NowPlaying | Page::Rankings)
+            && self.selected_playlist.is_none()
+        {
             return v_flex()
                 .flex_1()
                 .min_w_0()
@@ -3278,7 +3311,11 @@ impl Desktop {
                             .child(status.clone()),
                     )
                 })
-                .child(self.render_now_playing(window, cx));
+                .child(if self.page == Page::Rankings {
+                    self.render_rankings(cx).into_any_element()
+                } else {
+                    self.render_now_playing(window, cx).into_any_element()
+                });
         }
 
         let (scroll_id, page) = if let Some(playlist) = &self.selected_playlist {
@@ -3291,10 +3328,9 @@ impl Desktop {
                 Page::Home => self.render_home(cx).into_any_element(),
                 Page::Search => self.render_search(window, cx).into_any_element(),
                 Page::Library => self.render_library(cx).into_any_element(),
-                Page::Rankings => self.render_rankings(cx).into_any_element(),
+                Page::Rankings | Page::NowPlaying => unreachable!(),
                 Page::Favorites => self.render_favorites(cx).into_any_element(),
                 Page::Sources => self.render_sources(cx).into_any_element(),
-                Page::NowPlaying => self.render_now_playing(window, cx).into_any_element(),
                 Page::Settings => self.render_preferences(cx).into_any_element(),
             };
             ("page-scroll", page)
@@ -3577,6 +3613,42 @@ fn unique_download_path(directory: &std::path::Path, stem: &str, extension: &str
 
 fn playlist_artwork_key(playlist: &PlatformPlaylist) -> String {
     format!("playlist-{:?}-{}", playlist.channel, playlist.id)
+}
+
+fn saved_folder_index(settings: &AppSettings) -> HashMap<String, HashSet<String>> {
+    let mut folders = HashMap::new();
+    for saved in &settings.saved_tracks {
+        let key = format!("{:?}-{}", saved.track.source, saved.track.id);
+        folders
+            .entry(key)
+            .or_insert_with(HashSet::new)
+            .insert(saved.folder.clone());
+    }
+    folders
+}
+
+fn ranking_list<R: IntoElement>(
+    id: &'static str,
+    count: usize,
+    scroll: &UniformListScrollHandle,
+    render: impl Fn(std::ops::Range<usize>, &mut Window, &mut App) -> Vec<R> + 'static,
+) -> impl IntoElement {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .pr_2()
+        .child(
+            uniform_list(id, count, render)
+                .track_scroll(scroll)
+                .size_full(),
+        )
+        .child(Scrollbar::new(
+            format!("{id}-bar"),
+            &scroll.0.borrow().base_handle,
+            Axis::Vertical,
+        ))
 }
 
 fn ranking_artwork_key(ranking: &PlatformRanking) -> String {
