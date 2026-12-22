@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use spatial::SpatialSource;
+pub(crate) mod adaptive;
 
 use rodio::source::SeekError;
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
@@ -352,10 +353,16 @@ pub struct StreamingSource {
     stream: AudioStream,
 }
 
+impl Drop for StreamingSource {
+    fn drop(&mut self) {
+        self.stream.state.abandon();
+    }
+}
+
 impl StreamingSource {
     /// 建立解码器。这里会阻塞到文件头到达（通常几十毫秒），所以要在后台线程调用。
     pub fn new(stream: AudioStream) -> Result<Self, rodio::decoder::DecoderError> {
-        let inner = Self::build_decoder(&stream)?;
+        let inner = Self::build_decoder(&stream).inspect_err(|_| stream.state.abandon())?;
         Ok(Self { inner, stream })
     }
 
@@ -494,6 +501,7 @@ impl VolumeMemory {
 
 pub struct AudioPlayer {
     stream: OutputStream,
+    upgrades: Option<Arc<adaptive::Upgrades>>,
     sink: Option<Sink>,
     spatial_audio_enabled: Arc<AtomicBool>,
     spatial_strength: Arc<AtomicU32>,
@@ -508,6 +516,7 @@ impl AudioPlayer {
             .map_err(|error| format!("无法打开系统音频设备: {error}"))?;
         Ok(Self {
             stream,
+            upgrades: None,
             sink: None,
             spatial_audio_enabled: Arc::new(AtomicBool::new(false)),
             spatial_strength: Arc::new(AtomicU32::new(100)),
@@ -517,12 +526,23 @@ impl AudioPlayer {
     }
 
     pub fn play(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        self.stop();
         // Move the payload into a shared buffer: no copy, and every decoder
         // rebuilt while seeking can borrow the very same bytes.
         let bytes = Arc::new(bytes);
         let source =
             MemorySource::from_bytes(bytes).map_err(|error| format!("无法解码音频: {error}"))?;
+        self.stop();
+        self.start_source(source);
+        Ok(())
+    }
+
+    pub fn play_adaptive(&mut self, source: adaptive::AdaptiveSource) {
+        self.stop();
+        self.upgrades = Some(source.updates());
+        self.start_source(source);
+    }
+
+    fn start_source(&mut self, source: impl Source + Send + 'static) {
         let sink = Sink::connect_new(self.stream.mixer());
         // 新 sink 默认音量是 1.0，先把用户设置的音量套上再出声。
         self.volume.apply_to(&sink);
@@ -532,21 +552,13 @@ impl AudioPlayer {
         );
         sink.play();
         self.sink = Some(sink);
-        Ok(())
     }
 
     /// 边下边播：解码器一拿到文件头就开始出声，整曲在后台继续下载。
     pub fn play_stream(&mut self, source: StreamingSource) -> Result<(), String> {
         self.stop();
         self.streaming = Some(source.abandon_handle());
-        let sink = Sink::connect_new(self.stream.mixer());
-        self.volume.apply_to(&sink);
-        sink.append(
-            SpatialSource::new(source, Arc::clone(&self.spatial_audio_enabled))
-                .with_strength(Arc::clone(&self.spatial_strength)),
-        );
-        sink.play();
-        self.sink = Some(sink);
+        self.start_source(source);
         Ok(())
     }
 
@@ -575,6 +587,10 @@ impl AudioPlayer {
         sink_finished(self.sink.as_ref())
     }
 
+    pub fn aggregate_quality(&self) -> Option<usize> {
+        self.upgrades.as_ref().map(|updates| updates.quality())
+    }
+
     pub fn position(&self) -> Option<Duration> {
         self.sink.as_ref().map(Sink::get_pos)
     }
@@ -596,6 +612,9 @@ impl AudioPlayer {
     }
 
     pub fn stop(&mut self) {
+        if let Some(upgrades) = self.upgrades.take() {
+            upgrades.stop();
+        }
         // 先叫停后台下载：切歌时旧歌曲没必要继续下完。
         if let Some(state) = self.streaming.take() {
             state.abandon();
@@ -629,6 +648,14 @@ fn http_agent(use_proxy: bool) -> ureq::Agent {
 }
 
 pub fn download_audio_with_proxy(url: &str, use_proxy: bool) -> Result<Vec<u8>, String> {
+    download_while(url, use_proxy, || true)
+}
+
+pub(crate) fn download_while(
+    url: &str,
+    use_proxy: bool,
+    wanted: impl Fn() -> bool,
+) -> Result<Vec<u8>, String> {
     let response = http_agent(use_proxy)
         .get(url)
         .set(
@@ -647,11 +674,20 @@ pub fn download_audio_with_proxy(url: &str, use_proxy: bool) -> Result<Vec<u8>, 
     }
 
     let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(MAX_AUDIO_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("读取整曲失败: {error}"))?;
+    let mut reader = response.into_reader().take(MAX_AUDIO_BYTES + 1);
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        if !wanted() {
+            return Err("已取消音频下载".into());
+        }
+        let read = reader
+            .read(&mut chunk)
+            .map_err(|error| format!("读取整曲失败: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+    }
     if bytes.is_empty() {
         return Err("音源返回了空音频".into());
     }

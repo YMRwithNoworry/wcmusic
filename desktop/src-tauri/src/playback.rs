@@ -179,6 +179,10 @@ impl Playback {
     }
 
     pub fn stop(&self) {
+        set(&self.shared, |state| {
+            state.current = None;
+            state.loading = false;
+        });
         let _ = self.send(Command::Stop);
     }
 
@@ -225,6 +229,7 @@ impl Playback {
 
 impl Drop for Playback {
     fn drop(&mut self) {
+        self.stop();
         let _ = self.tx.send(Command::Shutdown);
     }
 }
@@ -252,13 +257,12 @@ fn handle(command: Command, player: &mut Option<AudioPlayer>, shared: &Arc<Mutex
             scripts,
             aggregate_sources,
         } => {
+            if !is_current_request(shared, request_id) {
+                return;
+            }
             if let Some(active) = player.as_mut() {
                 active.stop();
             }
-            set(shared, |state| {
-                state.request_id = request_id;
-                state.current = Some(track.clone());
-            });
             start(
                 track,
                 quality_index,
@@ -293,6 +297,9 @@ fn handle(command: Command, player: &mut Option<AudioPlayer>, shared: &Arc<Mutex
                 player.stop();
             }
             set(shared, |state| {
+                if state.current.is_some() {
+                    return;
+                }
                 state.playing = false;
                 state.position_ms = 0;
                 state.current = None;
@@ -332,12 +339,6 @@ fn start(
     player: &mut Option<AudioPlayer>,
     shared: &Arc<Mutex<Shared>>,
 ) {
-    set(shared, |state| {
-        state.loading = true;
-        state.error = None;
-        state.finished = false;
-        state.position_ms = 0;
-    });
     if !is_current_request(shared, request_id) {
         return;
     }
@@ -374,9 +375,9 @@ fn start(
             Ok(()) => {
                 if is_current_request(shared, request_id) {
                     if let Some(active) = player.as_ref() {
-                        finish_start(track, active, shared);
+                        finish_start(track, active, shared, request_id);
                     } else {
-                        fail(shared, "音频播放器初始化失败");
+                        fail(shared, request_id, "音频播放器初始化失败");
                     }
                 } else if let Some(active) = player.as_mut() {
                     active.stop();
@@ -386,7 +387,7 @@ fn start(
                 if let Some(active) = player.as_mut() {
                     active.stop();
                 }
-                fail(shared, &error);
+                fail(shared, request_id, &error);
             }
         }
         return;
@@ -399,67 +400,58 @@ fn start(
     let track = match recovered_track {
         Ok(track) => track,
         Err(error) => {
-            fail(shared, &error);
+            fail(shared, request_id, &error);
             return;
         }
     };
     let Some(source_key) = source::source_key(track.source) else {
-        fail(shared, "该歌曲暂不支持整曲解析");
+        fail(shared, request_id, "该歌曲暂不支持整曲解析");
         return;
     };
     let Some(song_id) = track.source_id.clone() else {
-        fail(shared, "搜索结果缺少平台歌曲 ID");
+        fail(shared, request_id, "搜索结果缺少平台歌曲 ID");
         return;
     };
     if aggregate_sources {
         let max_quality = quality_index.min(source::QUALITIES.len() - 1);
-        let mut found_candidate = false;
-        let mut last_play_error = None;
         let mut attempted_urls = Vec::new();
 
-        // 聚合时不能只相信脚本解析成功。解析出的地址可能已失效，或返回的
-        // 内容并非可解码音频，所以每档音质都要逐个验证播放。
-        for current_quality in (0..=max_quality).rev() {
-            let result = match resolve_aggregate_quality(
-                &scripts,
-                source_key,
-                &song_id,
-                current_quality,
-                use_proxy,
-                shared,
-                request_id,
-                player,
-                &mut attempted_urls,
-            ) {
-                Ok(result) => result,
-                Err(ResolveFailure::Cancelled) => return,
-                Err(ResolveFailure::Message(error)) => {
-                    fail(shared, &error);
-                    return;
-                }
-            };
-            match result {
-                AggregateQualityResult::Played => {
-                    if !is_current_request(shared, request_id) {
-                        if let Some(active) = player.as_mut() {
-                            active.stop();
-                        }
-                        return;
-                    }
-                    let Some(active) = player.as_ref() else {
-                        fail(shared, "音频播放器初始化失败");
-                        return;
-                    };
-                    finish_start(track, active, shared);
-                    return;
-                }
-                AggregateQualityResult::NoCandidates => {}
-                AggregateQualityResult::PlaybackFailed(error) => {
-                    found_candidate = true;
-                    last_play_error = Some(error);
-                }
+        let result = match resolve_aggregate(
+            &scripts,
+            source_key,
+            &song_id,
+            max_quality,
+            use_proxy,
+            shared,
+            request_id,
+            player,
+            &mut attempted_urls,
+        ) {
+            Ok(result) => result,
+            Err(ResolveFailure::Cancelled) => return,
+            Err(ResolveFailure::Message(error)) => {
+                fail(shared, request_id, &error);
+                return;
             }
-        }
+        };
+        let last_play_error = match result {
+            AggregateQualityResult::Played => {
+                if !is_current_request(shared, request_id) {
+                    if let Some(active) = player.as_mut() {
+                        active.stop();
+                    }
+                    return;
+                }
+                let Some(active) = player.as_ref() else {
+                    fail(shared, request_id, "音频播放器初始化失败");
+                    return;
+                };
+                finish_start(track, active, shared, request_id);
+                return;
+            }
+            AggregateQualityResult::NoCandidates => None,
+            AggregateQualityResult::PlaybackFailed(error) => Some(error),
+        };
 
         if !is_current_request(shared, request_id) {
             return;
@@ -482,34 +474,31 @@ fn start(
                     return;
                 }
                 let Some(active) = player.as_ref() else {
-                    fail(shared, "音频播放器初始化失败");
+                    fail(shared, request_id, "音频播放器初始化失败");
                     return;
                 };
-                finish_start(recovered_track, active, shared);
+                finish_start(recovered_track, active, shared, request_id);
                 return;
             }
             Ok(None) => {}
             Err(ResolveFailure::Cancelled) => return,
             Err(ResolveFailure::Message(error)) => {
-                fail(shared, &error);
+                fail(shared, request_id, &error);
                 return;
             }
         }
 
-        let error = if found_candidate {
-            format!(
-                "聚合模式下原音源都无法播放，且未找到可播放的跨平台版本：{}",
-                last_play_error.unwrap_or_else(|| "未知播放错误".to_owned())
-            )
+        let error = if let Some(error) = last_play_error {
+            format!("聚合模式下原音源都无法播放，且未找到可播放的跨平台版本：{error}")
         } else {
             "所有音源都无法解析这首歌，跨平台搜索也未找到可播放版本".to_owned()
         };
-        fail(shared, &error);
+        fail(shared, request_id, &error);
         return;
     }
 
     let Some(script) = scripts.first() else {
-        fail(shared, "没有可用的音源脚本");
+        fail(shared, request_id, "没有可用的音源脚本");
         return;
     };
     let mut attempted_urls = Vec::new();
@@ -530,13 +519,13 @@ fn start(
                 match AudioPlayer::new() {
                     Ok(created) => *player = Some(created),
                     Err(error) => {
-                        fail(shared, &error);
+                        fail(shared, request_id, &error);
                         return;
                     }
                 }
             }
             let Some(active) = player.as_mut() else {
-                fail(shared, "音频播放器初始化失败");
+                fail(shared, request_id, "音频播放器初始化失败");
                 return;
             };
             let (volume, spatial, strength) = read_volume_and_spatial(shared);
@@ -549,7 +538,7 @@ fn start(
                         active.stop();
                         return;
                     }
-                    finish_start(track, active, shared);
+                    finish_start(track, active, shared, request_id);
                     return;
                 }
                 Err(error) => error,
@@ -578,17 +567,18 @@ fn start(
                 return;
             }
             let Some(active) = player.as_ref() else {
-                fail(shared, "音频播放器初始化失败");
+                fail(shared, request_id, "音频播放器初始化失败");
                 return;
             };
-            finish_start(recovered_track, active, shared);
+            finish_start(recovered_track, active, shared, request_id);
         }
         Ok(None) => fail(
             shared,
+            request_id,
             &format!("{playback_error}；跨平台搜索也未找到可播放版本"),
         ),
         Err(ResolveFailure::Cancelled) => {}
-        Err(ResolveFailure::Message(error)) => fail(shared, &error),
+        Err(ResolveFailure::Message(error)) => fail(shared, request_id, &error),
     }
 }
 
@@ -694,7 +684,7 @@ fn normalized_match_text(value: &str) -> String {
 /// 原平台的音源都失败后，用歌名和歌手跨平台搜索，并逐一验证匹配曲目的播放地址。
 fn try_cross_platform_fallback(
     track: &Track,
-    scripts: &[String],
+    scripts: &Arc<[String]>,
     quality_index: usize,
     use_proxy: bool,
     shared: &Arc<Mutex<Shared>>,
@@ -751,22 +741,19 @@ fn try_cross_platform_fallback(
             continue;
         };
 
-        for current_quality in (0..=max_quality).rev() {
-            match resolve_aggregate_quality(
-                scripts,
-                source_key,
-                song_id,
-                current_quality,
-                use_proxy,
-                shared,
-                request_id,
-                player,
-                attempted_urls,
-            )? {
-                AggregateQualityResult::Played => return Ok(Some(candidate.clone())),
-                AggregateQualityResult::NoCandidates
-                | AggregateQualityResult::PlaybackFailed(_) => {}
-            }
+        match resolve_aggregate(
+            scripts,
+            source_key,
+            song_id,
+            max_quality,
+            use_proxy,
+            shared,
+            request_id,
+            player,
+            attempted_urls,
+        )? {
+            AggregateQualityResult::Played => return Ok(Some(candidate.clone())),
+            AggregateQualityResult::NoCandidates | AggregateQualityResult::PlaybackFailed(_) => {}
         }
     }
 
@@ -924,12 +911,15 @@ fn is_flac_url(url: &str) -> bool {
         .is_some_and(|path| path.to_ascii_lowercase().ends_with(".flac"))
 }
 
-fn finish_start(track: Track, active: &AudioPlayer, shared: &Arc<Mutex<Shared>>) {
+fn finish_start(track: Track, active: &AudioPlayer, shared: &Arc<Mutex<Shared>>, request_id: u64) {
     let (volume, spatial, strength) = read_volume_and_spatial(shared);
     active.set_volume(volume);
     active.set_spatial_strength(strength);
     active.set_spatial_audio_enabled(spatial);
     set(shared, |state| {
+        if state.request_id != request_id || state.current.is_none() {
+            return;
+        }
         state.current = Some(track);
         state.loading = false;
         state.playing = true;
@@ -1003,119 +993,176 @@ enum AggregateQualityResult {
     PlaybackFailed(String),
 }
 
-/// 并发解析指定音质，并在收到每个结果时立即尝试播放。
-///
-/// 只有所有同档候选都失败后，调用方才会继续请求低一档音质。
-fn resolve_aggregate_quality(
-    scripts: &[String],
+/// 每个音源的各档音质交错排队，限制并行脚本和下载数量。
+fn resolve_aggregate(
+    scripts: &Arc<[String]>,
     source_key: &'static str,
     song_id: &str,
-    quality_index: usize,
+    max_quality: usize,
     use_proxy: bool,
     shared: &Arc<Mutex<Shared>>,
     request_id: u64,
     player: &mut Option<AudioPlayer>,
     attempted_urls: &mut Vec<String>,
 ) -> Result<AggregateQualityResult, ResolveFailure> {
-    let (tx, rx) = mpsc::channel();
-    let source_count = scripts.len();
-    if source_count == 0 {
+    use crate::audio::adaptive::{AdaptiveSource, Upgrades};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if scripts.is_empty() {
         return Err(ResolveFailure::Message("没有可用的音源脚本".to_owned()));
     }
-
-    for script in scripts.iter().cloned() {
-        let tx = tx.clone();
+    let (tx, rx) = mpsc::channel();
+    let winner = Arc::new(Mutex::new(None::<Arc<Upgrades>>));
+    let seen = Arc::new(Mutex::new(std::mem::take(attempted_urls)));
+    let job = Arc::new(AtomicUsize::new(0));
+    let levels = max_quality + 1;
+    let total = scripts.len() * levels;
+    for _ in 0..total.min(12) {
+        let scripts = scripts.clone();
+        let shared = shared.clone();
         let song_id = song_id.to_owned();
-        let shared = Arc::clone(shared);
-        std::thread::spawn(move || {
-            let url = is_current_request(&shared, request_id)
-                .then(|| {
-                    source::resolve_url(
-                        &script,
-                        source_key,
-                        &song_id,
-                        source::QUALITIES[quality_index],
-                        use_proxy,
-                    )
-                    .ok()
-                })
-                .flatten();
-            let _ = tx.send(url);
+        let tx = tx.clone();
+        let seen = seen.clone();
+        let job = job.clone();
+        let winner = winner.clone();
+        thread::spawn(move || {
+            let current = || is_current_request(&shared, request_id);
+            while current() {
+                let index = job.fetch_add(1, Ordering::Relaxed);
+                if index >= total {
+                    break;
+                }
+                // 优先覆盖不同音源，并让首批任务同时包含高低音质。
+                let script_index = index % scripts.len();
+                let quality = max_quality - (script_index + index / scripts.len()) % levels;
+                let useful = || {
+                    let slot = winner.lock().unwrap_or_else(|e| e.into_inner());
+                    slot.as_ref().is_none_or(|updates| updates.wants(quality))
+                };
+                if !useful() {
+                    continue;
+                }
+                let Ok(url) = source::resolve_url(
+                    &scripts[script_index],
+                    source_key,
+                    &song_id,
+                    source::QUALITIES[quality],
+                    use_proxy,
+                ) else {
+                    continue;
+                };
+                if !current() || !useful() {
+                    continue;
+                }
+                {
+                    let mut urls = seen.lock().unwrap_or_else(|e| e.into_inner());
+                    if urls.contains(&url) {
+                        continue;
+                    }
+                    urls.push(url.clone());
+                }
+                let mut error = None;
+                let result = try_aggregate_candidate(
+                    &url,
+                    current,
+                    |url| {
+                        let candidate =
+                            prepare_candidate(url, quality, use_proxy, || current() && useful())?;
+                        if !current() {
+                            return Ok(());
+                        }
+                        let mut slot = winner.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(updates) = slot.clone() {
+                            drop(slot);
+                            updates.offer(candidate);
+                        } else {
+                            let source = AdaptiveSource::new(candidate).ok_or("音频首帧无效")?;
+                            *slot = Some(source.updates());
+                            let _ = tx.send(Ok(source));
+                        }
+                        Ok(())
+                    },
+                    &mut error,
+                );
+                if result.is_err() {
+                    break;
+                }
+                if let Some(message) = error {
+                    let _ = tx.send(Err(message));
+                }
+            }
         });
     }
     drop(tx);
 
-    let mut completed = 0;
-    let mut last_play_error = None;
-
-    while completed < source_count {
+    let mut last_error = None;
+    loop {
         if !is_current_request(shared, request_id) {
             return Err(ResolveFailure::Cancelled);
         }
-        let url = match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(url) => url,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-        completed += 1;
-        let Some(url) = url else {
-            continue;
-        };
-        if attempted_urls.contains(&url) {
-            continue;
-        }
-        attempted_urls.push(url.clone());
-
-        // 播放器按需创建：所有音源都解析失败时无需占用设备。
-        if player.is_none() {
-            match AudioPlayer::new() {
-                Ok(created) => *player = Some(created),
-                Err(error) => return Err(ResolveFailure::Message(error)),
+        match rx.recv_timeout(TICK) {
+            Ok(Ok(source)) => {
+                if player.is_none() {
+                    *player = Some(AudioPlayer::new().map_err(ResolveFailure::Message)?);
+                }
+                let active = player
+                    .as_mut()
+                    .ok_or_else(|| ResolveFailure::Message("音频播放器初始化失败".into()))?;
+                if !is_current_request(shared, request_id) {
+                    return Err(ResolveFailure::Cancelled);
+                }
+                let (volume, spatial, strength) = read_volume_and_spatial(shared);
+                active.set_volume(volume);
+                active.set_spatial_strength(strength);
+                active.set_spatial_audio_enabled(spatial);
+                active.play_adaptive(source);
+                return Ok(AggregateQualityResult::Played);
             }
-        }
-        let Some(active) = player.as_mut() else {
-            return Err(ResolveFailure::Message("音频播放器初始化失败".to_owned()));
-        };
-        let (volume, spatial, strength) = read_volume_and_spatial(shared);
-        active.set_volume(volume);
-        active.set_spatial_strength(strength);
-        active.set_spatial_audio_enabled(spatial);
-
-        match try_aggregate_candidate(
-            &url,
-            || is_current_request(shared, request_id),
-            |candidate| try_play_url(active, candidate, use_proxy),
-            &mut last_play_error,
-        ) {
-            Ok(true) => return Ok(AggregateQualityResult::Played),
-            Ok(false) => {}
-            Err(error) => {
-                active.stop();
-                return Err(error);
-            }
+            Ok(Err(error)) => last_error = Some(error),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+    *attempted_urls = std::mem::take(&mut *seen.lock().unwrap_or_else(|e| e.into_inner()));
+    Ok(match last_error {
+        Some(error) => AggregateQualityResult::PlaybackFailed(error),
+        None => AggregateQualityResult::NoCandidates,
+    })
+}
 
-    if !is_current_request(shared, request_id) {
-        return Err(ResolveFailure::Cancelled);
+fn prepare_candidate(
+    url: &str,
+    quality: usize,
+    use_proxy: bool,
+    wanted: impl Fn() -> bool,
+) -> Result<crate::audio::adaptive::Candidate, String> {
+    use crate::audio::adaptive::Candidate;
+    if !is_flac_url(url)
+        && let Ok(stream) = open_streaming_source(url, use_proxy)
+    {
+        let mut candidate = Candidate::streaming(stream, quality);
+        candidate.validate()?;
+        return Ok(candidate);
     }
-    if let Some(error) = last_play_error {
-        Ok(AggregateQualityResult::PlaybackFailed(error))
-    } else {
-        Ok(AggregateQualityResult::NoCandidates)
+    if !wanted() {
+        return Err("已取消音频下载".into());
     }
+    let bytes = crate::audio::download_while(url, use_proxy, wanted)?;
+    let mut candidate = Candidate::memory(bytes, quality)?;
+    candidate.validate()?;
+    Ok(candidate)
 }
 
 fn is_current_request(shared: &Arc<Mutex<Shared>>, request_id: u64) -> bool {
-    shared
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .request_id
-        == request_id
+    let state = shared.lock().unwrap_or_else(|error| error.into_inner());
+    state.request_id == request_id && state.current.is_some()
 }
 
-fn fail(shared: &Arc<Mutex<Shared>>, message: &str) {
+fn fail(shared: &Arc<Mutex<Shared>>, request_id: u64, message: &str) {
     set(shared, |state| {
+        if state.request_id != request_id || state.current.is_none() {
+            return;
+        }
         state.loading = false;
         state.playing = false;
         state.finished = false;
@@ -1140,11 +1187,18 @@ fn refresh(player: &Option<AudioPlayer>, shared: &Arc<Mutex<Shared>>) {
     };
     let position = player.position().unwrap_or_default();
     let finished = player.has_finished();
+    let quality = player.aggregate_quality();
     set(shared, |state| {
-        if state.current.is_none() || (!state.playing && state.error.is_some()) {
+        if state.loading || state.current.is_none() || (!state.playing && state.error.is_some()) {
             return;
         }
         state.position_ms = position.as_millis() as u64;
+        if let (Some(index), Some(track)) = (quality, state.current.as_mut()) {
+            let label = source::QUALITIES[index];
+            if track.quality.as_deref() != Some(label) {
+                track.quality = Some(label.to_owned());
+            }
+        }
         state.finished = finished;
         if finished {
             state.playing = false;
