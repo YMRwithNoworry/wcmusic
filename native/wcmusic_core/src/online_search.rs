@@ -260,7 +260,12 @@ pub fn load_rankings_with_proxy(
         let handles: Vec<_> = OnlineSearchChannel::ALL
             .into_iter()
             .map(|channel| {
-                scope.spawn(move || (channel, load_channel_rankings(channel, use_proxy)))
+                scope.spawn(move || {
+                    (
+                        channel,
+                        load_channel_rankings_with_proxy(channel, use_proxy),
+                    )
+                })
             })
             .collect();
         handles
@@ -274,14 +279,7 @@ pub fn load_rankings_with_proxy(
     for (channel, result) in results {
         match result {
             Ok(mut values) => rankings.append(&mut values),
-            Err(error) => {
-                let fallback = fallback_rankings(channel);
-                if fallback.is_empty() {
-                    failures.push(format!("{}: {error}", channel.label()));
-                } else {
-                    rankings.extend(fallback);
-                }
-            }
+            Err(error) => failures.push(format!("{}: {error}", channel.label())),
         }
     }
     if rankings.is_empty() {
@@ -293,6 +291,24 @@ pub fn load_rankings_with_proxy(
         Err(OnlineSearchError::Network(detail))
     } else {
         Ok(rankings)
+    }
+}
+
+/// Load one platform's charts, using its known chart IDs if the directory is unavailable.
+pub fn load_channel_rankings_with_proxy(
+    channel: OnlineSearchChannel,
+    use_proxy: bool,
+) -> Result<Vec<PlatformRanking>, OnlineSearchError> {
+    match load_channel_rankings(channel, use_proxy) {
+        Ok(items) if !items.is_empty() => Ok(items),
+        result => {
+            let fallback = fallback_rankings(channel);
+            if fallback.is_empty() {
+                result
+            } else {
+                Ok(fallback)
+            }
+        }
     }
 }
 

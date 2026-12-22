@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use wcmusic_core::{
     OnlineSearchChannel, OnlineSearchError, PlatformPlaylist, PlatformRanking, Track, TrackSource,
-    load_playlist_tracks_with_proxy, load_playlists_page_with_proxy,
-    load_ranking_tracks_with_proxy, load_rankings_with_proxy, search_online_with_proxy,
+    load_channel_rankings_with_proxy, load_playlist_tracks_with_proxy,
+    load_playlists_page_with_proxy, load_ranking_tracks_with_proxy, search_online_with_proxy,
 };
 
 /// 把平台错误转换成界面可显示的文字。
@@ -26,9 +26,12 @@ pub fn search(
     flatten(search_online_with_proxy(query, channel, limit, use_proxy))
 }
 
-/// 榜单目录（各平台的榜单列表）。
-pub fn rankings(use_proxy: bool) -> Result<Vec<PlatformRanking>, String> {
-    flatten(load_rankings_with_proxy(use_proxy))
+/// 只加载当前平台的榜单目录。
+pub fn rankings(
+    channel: OnlineSearchChannel,
+    use_proxy: bool,
+) -> Result<Vec<PlatformRanking>, String> {
+    flatten(load_channel_rankings_with_proxy(channel, use_proxy))
 }
 
 /// 某个榜单里的曲目。

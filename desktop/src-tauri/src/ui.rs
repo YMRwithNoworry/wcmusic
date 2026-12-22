@@ -958,16 +958,13 @@ impl Desktop {
         let request_revision = self.next_request_revision();
         self.request = Some(cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { online::rankings(proxy) })
+                .background_spawn(async move { online::rankings(channel, proxy) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if request_revision == this.request_revision {
                     match result {
                         Ok(items) => {
-                            this.rankings = items
-                                .into_iter()
-                                .filter(|item| item.channel == channel)
-                                .collect();
+                            this.rankings = items;
                             for ranking in this.rankings.clone() {
                                 if let Some(uri) = ranking.artwork_uri.clone() {
                                     this.load_artwork(
@@ -996,6 +993,7 @@ impl Desktop {
         self.ranking_tracks_scroll = UniformListScrollHandle::new();
         self.selected_ranking = Some(ranking.clone());
         self.ranking_tracks = Arc::default();
+        cx.notify();
         self.busy = true;
         self.status = None;
         let proxy = self.settings.use_network_proxy;
@@ -1241,6 +1239,9 @@ impl Desktop {
         self.channel = channel;
         self.playlist_page = 1;
         self.playlists.clear();
+        self.cancel_mouse_scroll_animations();
+        self.rankings_scroll = UniformListScrollHandle::new();
+        self.ranking_tracks_scroll = UniformListScrollHandle::new();
         self.rankings.clear();
         self.ranking_tracks = Arc::default();
         self.selected_ranking = None;
@@ -1249,11 +1250,12 @@ impl Desktop {
         self.search_results.clear();
         self.query_revision = self.query_revision.wrapping_add(1);
         self.status = None;
+        cx.notify();
         match self.page {
             Page::Home => self.load_playlists(false, cx),
             Page::Rankings => self.load_rankings(cx),
             Page::Search if !self.search_input.read(cx).text().trim().is_empty() => self.search(cx),
-            _ => cx.notify(),
+            _ => {}
         }
     }
 
@@ -1830,11 +1832,41 @@ impl Desktop {
     }
 
     fn render_rankings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tracks = &self.ranking_tracks;
-        h_flex()
+        v_flex()
+            .flex_1()
+            .min_h_0()
             .min_w_0()
             .px(px(14.))
             .py(px(10.))
+            .gap_2()
+            .child(
+                h_flex()
+                    .h(px(36.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Button::new("load-rankings")
+                            .ghost()
+                            .small()
+                            .label(if self.busy {
+                                "正在加载…"
+                            } else {
+                                "排行榜"
+                            })
+                            .tooltip("刷新当前平台榜单")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.load_rankings(cx))),
+                    )
+                    .child(self.render_channel(cx)),
+            )
+            .child(self.render_ranking_lists(cx))
+    }
+
+    fn render_ranking_lists(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tracks = &self.ranking_tracks;
+        h_flex()
+            .min_w_0()
             .flex_1()
             .min_h_0()
             .items_stretch()
@@ -1846,19 +1878,6 @@ impl Desktop {
                     .pr_2()
                     .border_r_1()
                     .border_color(cx.theme().colors.border)
-                    .child(
-                        Button::new("load-rankings")
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .justify_start()
-                            .label(if self.busy {
-                                "正在加载…"
-                            } else {
-                                "排行榜"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.load_rankings(cx))),
-                    )
                     .child(ranking_list(
                         "rankings",
                         self.rankings.len(),
