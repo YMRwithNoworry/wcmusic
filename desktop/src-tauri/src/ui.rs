@@ -310,6 +310,7 @@ impl Desktop {
             query_revision: 0,
         };
         app.refresh_sources(cx);
+        app.repair_local_metadata(cx);
         app.load_playlists(false, cx);
         app.sync_overlay(window, cx);
         app
@@ -1314,6 +1315,48 @@ impl Desktop {
             });
         }));
         cx.notify();
+    }
+
+    fn repair_local_metadata(&self, cx: &mut Context<Self>) {
+        let tracks: Vec<_> = self
+            .settings
+            .local_tracks
+            .iter()
+            .filter(|track| track.uri.contains('【'))
+            .cloned()
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
+        let proxy = self.settings.use_network_proxy;
+        cx.spawn(async move |this, cx| {
+            let updates = cx
+                .background_spawn(async move {
+                    tracks
+                        .into_iter()
+                        .filter_map(|old| {
+                            let new = crate::local_music::repair_video_track(&old, proxy)?;
+                            Some((old, new))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            if !updates.is_empty() {
+                let _ = this.update(cx, |this, cx| {
+                    this.settings = this.state.update_settings(|settings| {
+                        for (old, new) in updates {
+                            if let Some(track) =
+                                settings.local_tracks.iter_mut().find(|t| **t == old)
+                            {
+                                *track = new;
+                            }
+                        }
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn import_local_music(&mut self, cx: &mut Context<Self>) {

@@ -621,6 +621,12 @@ fn merge_missing_platform_translations(lines: &mut [LyricLine], candidates: &[Ly
 }
 
 fn matches_lyric_track(original: &Track, candidate: &Track) -> bool {
+    if original.duration_ms > 0
+        && candidate.duration_ms > 0
+        && original.duration_ms.abs_diff(candidate.duration_ms) > 16_000
+    {
+        return false;
+    }
     let original_title = normalize_lyric_match_text(&original.title);
     let candidate_title = normalize_lyric_match_text(&candidate.title);
     if original_title != candidate_title {
