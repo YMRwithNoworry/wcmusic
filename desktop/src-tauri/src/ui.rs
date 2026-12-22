@@ -1320,9 +1320,9 @@ impl Desktop {
         }
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: true,
+            directories: false,
             multiple: true,
-            prompt: Some("选择音乐文件或文件夹".into()),
+            prompt: Some("导入".into()),
         });
         let use_proxy = self.settings.use_network_proxy;
         self.busy = true;
@@ -2018,11 +2018,11 @@ impl Desktop {
                     )
                     .child(
                         Button::new("import-local-music")
-                            .icon(IconName::FolderPlus)
+                            .icon(IconName::Music)
                             .label(if self.busy {
                                 "导入中…"
                             } else {
-                                "添加本地音乐"
+                                "导入本地音乐"
                             })
                             .disabled(self.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.import_local_music(cx))),
@@ -2033,7 +2033,7 @@ impl Desktop {
                     .text_sm()
                     .text_color(cx.theme().colors.fg_muted)
                     .child(
-                        "可以选择多个文件或文件夹。导入后会复制到软件曲库，原文件删除后仍可播放。",
+                        "按住 Ctrl 多选，按住 Shift 连选。音乐会复制到曲库，删除原文件后仍可播放。",
                     ),
             )
             .when(tracks.is_empty(), |view| {
@@ -2042,7 +2042,7 @@ impl Desktop {
                         .py_8()
                         .text_base()
                         .text_color(cx.theme().colors.fg_muted)
-                        .child("还没有本地音乐，点击右上角添加。"),
+                        .child("还没有本地音乐，点击右上角导入。"),
                 )
             })
             .children(self.track_rows(tracks, "local-library", cx))
