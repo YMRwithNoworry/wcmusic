@@ -12,7 +12,7 @@ use std::time::Duration;
 use spatial::SpatialSource;
 
 use rodio::source::SeekError;
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sample, Sink, Source};
+use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 
 const MAX_AUDIO_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -55,7 +55,7 @@ type MemoryDecoder = Decoder<BufReader<Cursor<SharedBytes>>>;
 
 /// In-memory `rodio::Source` that can always seek.
 ///
-/// rodio 0.20.1's FLAC and Vorbis decoders return
+/// The claxon and lewton decoders return
 /// [`SeekError::NotSupported`] for every seek, regardless of the reader type.
 /// Because the whole file is already held in memory, a seek can be emulated by
 /// rebuilding a decoder from the retained bytes and dropping samples up to the
@@ -66,7 +66,7 @@ type MemoryDecoder = Decoder<BufReader<Cursor<SharedBytes>>>;
 /// processes seek orders. Decoding originates from memory and the walk is
 /// bounded by the track length, so a seek on a normal song costs a brief
 /// (typically sub-second) hiccup; it is not free, but it is the trade-off for
-/// supporting FLAC seeking without upgrading rodio.
+/// supporting FLAC seeking.
 struct MemorySource {
     inner: MemoryDecoder,
     bytes: Arc<Vec<u8>>,
@@ -80,7 +80,11 @@ impl MemorySource {
 
     /// Builds a fresh decoder over the shared buffer.
     fn build_decoder(bytes: &Arc<Vec<u8>>) -> Result<MemoryDecoder, rodio::decoder::DecoderError> {
-        Decoder::new(BufReader::new(Cursor::new(SharedBytes(Arc::clone(bytes)))))
+        // M4A 解析器需要文件长度才能定位音轨和采样表。
+        Decoder::builder()
+            .with_data(BufReader::new(Cursor::new(SharedBytes(Arc::clone(bytes)))))
+            .with_byte_len(bytes.len() as u64)
+            .build()
     }
 
     /// Rebuilds the decoder from the retained bytes and drops samples until
@@ -111,7 +115,7 @@ impl Iterator for MemorySource {
 
     #[inline]
     fn next(&mut self) -> Option<f32> {
-        self.inner.next().map(|sample| sample.to_f32())
+        self.inner.next()
     }
 
     #[inline]
@@ -122,8 +126,8 @@ impl Iterator for MemorySource {
 
 impl Source for MemorySource {
     #[inline]
-    fn current_frame_len(&self) -> Option<usize> {
-        self.inner.current_frame_len()
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
     }
 
     #[inline]
@@ -358,7 +362,12 @@ impl StreamingSource {
     fn build_decoder(
         stream: &AudioStream,
     ) -> Result<StreamingDecoder, rodio::decoder::DecoderError> {
-        Decoder::new(BufReader::new(stream.rewind()))
+        let decoder = Decoder::builder().with_data(BufReader::new(stream.rewind()));
+        let total = lock(&stream.state).total;
+        match total {
+            Some(length) => decoder.with_byte_len(length).build(),
+            None => decoder.build(),
+        }
     }
 
     /// 交给播放器保管：停止/切歌时用它取消后台下载。
@@ -389,7 +398,7 @@ impl Iterator for StreamingSource {
 
     #[inline]
     fn next(&mut self) -> Option<f32> {
-        self.inner.next().map(|sample| sample.to_f32())
+        self.inner.next()
     }
 
     #[inline]
@@ -400,8 +409,8 @@ impl Iterator for StreamingSource {
 
 impl Source for StreamingSource {
     #[inline]
-    fn current_frame_len(&self) -> Option<usize> {
-        self.inner.current_frame_len()
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
     }
 
     #[inline]
@@ -484,8 +493,7 @@ impl VolumeMemory {
 }
 
 pub struct AudioPlayer {
-    _stream: OutputStream,
-    handle: OutputStreamHandle,
+    stream: OutputStream,
     sink: Option<Sink>,
     spatial_audio_enabled: Arc<AtomicBool>,
     spatial_strength: Arc<AtomicU32>,
@@ -496,11 +504,10 @@ pub struct AudioPlayer {
 
 impl AudioPlayer {
     pub fn new() -> Result<Self, String> {
-        let (stream, handle) = OutputStream::try_default()
+        let stream = OutputStreamBuilder::open_default_stream()
             .map_err(|error| format!("无法打开系统音频设备: {error}"))?;
         Ok(Self {
-            _stream: stream,
-            handle,
+            stream,
             sink: None,
             spatial_audio_enabled: Arc::new(AtomicBool::new(false)),
             spatial_strength: Arc::new(AtomicU32::new(100)),
@@ -516,8 +523,7 @@ impl AudioPlayer {
         let bytes = Arc::new(bytes);
         let source =
             MemorySource::from_bytes(bytes).map_err(|error| format!("无法解码音频: {error}"))?;
-        let sink =
-            Sink::try_new(&self.handle).map_err(|error| format!("无法创建音频输出: {error}"))?;
+        let sink = Sink::connect_new(self.stream.mixer());
         // 新 sink 默认音量是 1.0，先把用户设置的音量套上再出声。
         self.volume.apply_to(&sink);
         sink.append(
@@ -533,8 +539,7 @@ impl AudioPlayer {
     pub fn play_stream(&mut self, source: StreamingSource) -> Result<(), String> {
         self.stop();
         self.streaming = Some(source.abandon_handle());
-        let sink =
-            Sink::try_new(&self.handle).map_err(|error| format!("无法创建音频输出: {error}"))?;
+        let sink = Sink::connect_new(self.stream.mixer());
         self.volume.apply_to(&sink);
         sink.append(
             SpatialSource::new(source, Arc::clone(&self.spatial_audio_enabled))
@@ -850,7 +855,7 @@ mod tests {
         assert_eq!(volume.get(), 0.35);
 
         // play() 新建 sink 后套用记住的音量。
-        let (sink, _output) = Sink::new_idle();
+        let (sink, _output) = Sink::new();
         volume.apply_to(&sink);
         assert!(
             (sink.volume() - 0.35).abs() < 1e-6,
@@ -1044,7 +1049,7 @@ mod tests {
         let samples = frames as usize * 2;
         let source = MemorySource::from_bytes(Arc::new(silent_wav(100, 2, frames))).unwrap();
         let source = SpatialSource::new(source, Arc::new(AtomicBool::new(false)));
-        let (sink, mut output) = Sink::new_idle();
+        let (sink, mut output) = Sink::new();
         sink.append(source);
         output.by_ref().take(800).for_each(drop);
         assert!(sink.get_pos() > Duration::from_secs(3));
@@ -1056,7 +1061,7 @@ mod tests {
     #[test]
     fn playback_finished_does_not_confuse_pause_with_the_end() {
         let source = MemorySource::from_bytes(Arc::new(silent_wav(100, 2, 100))).unwrap();
-        let (sink, mut output) = Sink::new_idle();
+        let (sink, mut output) = Sink::new();
         sink.append(source);
         sink.pause();
         output.by_ref().take(500).for_each(drop);
@@ -1469,9 +1474,9 @@ mod spatial {
     }
 
     impl<S: Source<Item = f32>> Source for SpatialSource<S> {
-        fn current_frame_len(&self) -> Option<usize> {
+        fn current_span_len(&self) -> Option<usize> {
             let pending = self.frame.len() - self.next_channel;
-            self.input.current_frame_len().map(|samples| {
+            self.input.current_span_len().map(|samples| {
                 let frames = samples / self.input_channels as usize;
                 frames
                     .saturating_mul(self.frame.len())
@@ -1563,7 +1568,7 @@ mod spatial {
             Arc::new(AtomicBool::new(enabled))
         }
 
-        fn impulse(channels: u16, sample_rate: u32) -> SamplesBuffer<f32> {
+        fn impulse(channels: u16, sample_rate: u32) -> SamplesBuffer {
             let mut samples = vec![0.0; sample_rate as usize * channels as usize];
             for sample in &mut samples[..channels as usize] {
                 *sample = 0.5;
