@@ -805,7 +805,7 @@ fn parse_kugou_krc_text(content: &str) -> Result<Vec<LyricLine>, String> {
     let mut raw_lines = Vec::new();
     let mut language = None;
     for raw_line in content.lines() {
-        let line = raw_line.trim();
+        let line = raw_line.trim().trim_start_matches('\u{feff}').trim_start();
         if let Some(encoded) = line
             .strip_prefix("[language:")
             .and_then(|value| value.strip_suffix(']'))
@@ -814,16 +814,16 @@ fn parse_kugou_krc_text(content: &str) -> Result<Vec<LyricLine>, String> {
             continue;
         }
 
-        let Some(end) = line.find(']') else {
+        let Some((timing, words)) = line.strip_prefix('[').and_then(|s| s.split_once(']')) else {
             continue;
         };
-        let Some((start, duration)) = line[1..end].split_once(',') else {
+        let Some((start, duration)) = timing.split_once(',') else {
             continue;
         };
         let (Ok(start), Ok(_duration)) = (start.parse::<u64>(), duration.parse::<u64>()) else {
             continue;
         };
-        let text = word_tag.replace_all(&line[end + 1..], "").trim().to_owned();
+        let text = word_tag.replace_all(words, "").trim().to_owned();
         raw_lines.push((start, text));
     }
 
@@ -1606,6 +1606,18 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].translation.as_deref(), Some("第一句"));
         assert_eq!(lines[1].translation.as_deref(), Some("第二句"));
+    }
+
+    #[test]
+    fn kugou_krc_preserves_first_line_after_bom_and_skips_invalid_headers() {
+        let lines = parse_kugou_krc_text(
+            "\u{feff}[250,1000]<0,500,0>First\n错误]\n]\nx1,2]invalid\n[1250,500]第二句",
+        )
+        .unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].time_ms, 250);
+        assert_eq!(lines[0].text, "First");
+        assert_eq!(lines[1].text, "第二句");
     }
 
     #[test]
