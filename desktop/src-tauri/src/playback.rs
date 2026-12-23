@@ -19,7 +19,7 @@ use crate::audio::{
 use crate::source;
 
 /// 音频线程的轮询间隔：既用来取命令，也用来刷新进度。
-const TICK: Duration = Duration::from_millis(100);
+const TICK: Duration = Duration::from_millis(150);
 
 /// 播放状态快照（前端每几百毫秒拉一次）。
 #[derive(PartialEq)]

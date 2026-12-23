@@ -236,7 +236,7 @@ impl Desktop {
         let platform_task = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(80))
+                    .timer(Duration::from_millis(250))
                     .await;
                 if this
                     .update_in(cx, |this, window, cx| {
@@ -1032,6 +1032,14 @@ impl Desktop {
                 this.pending_artwork.remove(&key);
                 if let Ok(path) = artwork {
                     this.artwork.insert(key, Arc::new(path));
+                    // Keep the in-process image path cache bounded during long sessions.
+                    // The disk cache remains available, so evicted entries can be loaded again.
+                    while this.artwork.len() > 256 {
+                        let Some(oldest) = this.artwork.keys().next().cloned() else {
+                            break;
+                        };
+                        this.artwork.remove(&oldest);
+                    }
                     cx.notify();
                 }
             });
