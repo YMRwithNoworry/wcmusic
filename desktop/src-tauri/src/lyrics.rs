@@ -34,12 +34,6 @@ const CONTENT_INSET: f32 = 14.0;
 const TOOLBAR_TOP: f32 = 40.0;
 const TOOLBAR_RESERVED_WIDTH: f32 = 344.0;
 const ANIMATION_SECONDS: f32 = 0.42;
-// 卡拉 OK 高亮相对音频输出的补偿量。
-///
-/// 播放位置来自音频线程的采样，系统音频缓冲和前端轮询会让高亮看起来落后于人声。
-/// 行切换与颜色填充使用同一个提前后的位置，避免两者彼此错开。
-const KARAOKE_LEAD_MS: u64 = 320;
-
 /// 位置外推的上限。
 ///
 /// 主程序 250ms 推一次播放位置，超出这个跨度说明回调断了（暂停、卡顿、窗口被挂起），
@@ -63,11 +57,8 @@ pub(crate) fn extrapolate_position_ms(
 
 /// 计算卡拉 OK 显示使用的播放位置，让行切换和颜色填充保持同步。
 pub(crate) fn karaoke_position_ms(position_ms: u64, enabled: bool) -> u64 {
-    if enabled {
-        position_ms.saturating_add(KARAOKE_LEAD_MS)
-    } else {
-        position_ms
-    }
+    let _ = enabled;
+    position_ms
 }
 
 pub(crate) fn lyric_line_progress(
@@ -1369,19 +1360,18 @@ mod tests {
     }
 
     #[test]
-    fn karaoke_position_leads_line_switches_and_fills_together() {
-        assert_eq!(karaoke_position_ms(1_000, true), 1_320);
+    fn karaoke_position_stays_aligned_with_audio_position() {
+        assert_eq!(karaoke_position_ms(1_000, true), 1_000);
         assert_eq!(karaoke_position_ms(1_000, false), 1_000);
-        assert_eq!(karaoke_position_ms(680, true), 1_000);
-        assert_eq!(karaoke_position_ms(u64::MAX - 10, true), u64::MAX);
+        assert_eq!(karaoke_position_ms(u64::MAX - 10, true), u64::MAX - 10);
     }
 
     #[test]
     fn karaoke_progress_uses_the_same_advanced_line_position() {
         assert_eq!(lyric_line_progress(1_000, 500, 1_500), 0.5);
         let displayed_position = karaoke_position_ms(1_000, true);
-        assert_eq!(lyric_line_progress(displayed_position, 500, 1_500), 0.82);
-        let line_end_position = karaoke_position_ms(1_180, true);
+        assert_eq!(lyric_line_progress(displayed_position, 500, 1_500), 0.5);
+        let line_end_position = karaoke_position_ms(1_500, true);
         assert_eq!(lyric_line_progress(line_end_position, 500, 1_500), 1.0);
         assert_eq!(lyric_line_progress(1_000, 500, 500), 0.0);
     }

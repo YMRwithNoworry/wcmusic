@@ -2394,8 +2394,15 @@ impl Desktop {
         } else {
             0
         };
-        let position_ms = snapshot.position_ms.saturating_add(elapsed_ms);
-        let lyric_position_ms = position_ms.saturating_add_signed(self.settings.lyrics.offset_ms);
+        let position_ms = crate::lyrics::extrapolate_position_ms(
+            snapshot.position_ms,
+            snapshot.playing,
+            elapsed_ms,
+        );
+        let lyric_position_ms = crate::lyrics::karaoke_position_ms(
+            position_ms.saturating_add_signed(self.settings.lyrics.offset_ms),
+            self.settings.lyrics.karaoke,
+        );
         let active_line_index =
             current_lyric_index(&player.lines, position_ms, self.settings.lyrics.offset_ms);
         let active_line_progress = active_line_index.map_or(0.0, |index| {
