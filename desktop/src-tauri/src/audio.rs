@@ -7,13 +7,14 @@
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use spatial::SpatialSource;
 pub(crate) mod adaptive;
 
 use rodio::source::SeekError;
-use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
+use rodio::{Decoder, Sink, Source};
+mod output;
 
 const MAX_AUDIO_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -500,9 +501,9 @@ impl VolumeMemory {
 }
 
 pub struct AudioPlayer {
-    stream: OutputStream,
+    output: output::Output,
     upgrades: Option<Arc<adaptive::Upgrades>>,
-    sink: Option<Sink>,
+    sink: Option<Arc<Sink>>,
     spatial_audio_enabled: Arc<AtomicBool>,
     spatial_strength: Arc<AtomicU32>,
     volume: VolumeMemory,
@@ -512,10 +513,8 @@ pub struct AudioPlayer {
 
 impl AudioPlayer {
     pub fn new() -> Result<Self, String> {
-        let stream = OutputStreamBuilder::open_default_stream()
-            .map_err(|error| format!("无法打开系统音频设备: {error}"))?;
         Ok(Self {
-            stream,
+            output: output::Output::new()?,
             upgrades: None,
             sink: None,
             spatial_audio_enabled: Arc::new(AtomicBool::new(false)),
@@ -543,7 +542,7 @@ impl AudioPlayer {
     }
 
     fn start_source(&mut self, source: impl Source + Send + 'static) {
-        let sink = Sink::connect_new(self.stream.mixer());
+        let (sink, queue) = Sink::new();
         // 新 sink 默认音量是 1.0，先把用户设置的音量套上再出声。
         self.volume.apply_to(&sink);
         sink.append(
@@ -551,7 +550,14 @@ impl AudioPlayer {
                 .with_strength(Arc::clone(&self.spatial_strength)),
         );
         sink.play();
-        self.sink = Some(sink);
+        self.output.connect(queue);
+        self.sink = Some(Arc::new(sink));
+    }
+
+    pub fn refresh_output(&mut self) {
+        if self.sink.is_some() && !self.has_finished() {
+            self.output.refresh();
+        }
     }
 
     /// 边下边播：解码器一拿到文件头就开始出声，整曲在后台继续下载。
@@ -584,7 +590,7 @@ impl AudioPlayer {
     }
 
     pub fn has_finished(&self) -> bool {
-        sink_finished(self.sink.as_ref())
+        sink_finished(self.sink.as_deref())
     }
 
     pub fn aggregate_quality(&self) -> Option<usize> {
@@ -592,7 +598,7 @@ impl AudioPlayer {
     }
 
     pub fn position(&self) -> Option<Duration> {
-        self.sink.as_ref().map(Sink::get_pos)
+        self.sink.as_deref().map(Sink::get_pos)
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -603,12 +609,29 @@ impl AudioPlayer {
         }
     }
 
-    pub fn seek(&self, position: Duration) -> Result<(), String> {
-        let sink = self.sink.as_ref().ok_or("当前没有已加载的音频")?;
-        // FLAC/Vorbis 的 seek 需要重建解码器再跳到目标位置，可能持续几百毫秒到数秒，
-        // 调用方（前端命令）要按这个量级设置超时，别把正常重定位误判成卡死。
-        sink.try_seek(position)
-            .map_err(|error| format!("调整播放进度失败: {error}"))
+    pub fn seek(&mut self, position: Duration) -> Result<(), String> {
+        let sink = self.sink.clone().ok_or("当前没有已加载的音频")?;
+        self.refresh_output();
+        if !self.output.ready() {
+            return Err("音频设备正在重新连接，请稍后再试".into());
+        }
+        // try_seek 等待音频回调确认。拔插时回调可能停止，等待期间仍需恢复设备。
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(sink.try_seek(position));
+        });
+        let started = Instant::now();
+        loop {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(result) => return result.map_err(|error| format!("调整播放进度失败: {error}")),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    if started.elapsed() < Duration::from_secs(10) =>
+                {
+                    self.refresh_output()
+                }
+                Err(_) => return Err("调整播放进度失败，音频设备未响应".into()),
+            }
+        }
     }
 
     pub fn stop(&mut self) {
@@ -622,6 +645,7 @@ impl AudioPlayer {
         if let Some(sink) = self.sink.take() {
             sink.stop();
         }
+        self.output.disconnect();
     }
 }
 

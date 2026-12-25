@@ -243,6 +243,9 @@ fn player_thread(rx: Receiver<Command>, shared: Arc<Mutex<Shared>>) {
             Ok(command) => handle(command, &mut player, &shared),
             Err(RecvTimeoutError::Timeout) => {}
         }
+        if let Some(active) = player.as_mut() {
+            active.refresh_output();
+        }
         refresh(&player, &shared);
     }
 }
