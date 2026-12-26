@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use spatial::SpatialSource;
 pub(crate) mod adaptive;
+mod prefetch;
 
 use rodio::source::SeekError;
 use rodio::{Decoder, Sink, Source};
@@ -504,6 +505,7 @@ pub struct AudioPlayer {
     output: output::Output,
     upgrades: Option<Arc<adaptive::Upgrades>>,
     sink: Option<Arc<Sink>>,
+    silence_us: Arc<AtomicU64>,
     spatial_audio_enabled: Arc<AtomicBool>,
     spatial_strength: Arc<AtomicU32>,
     volume: VolumeMemory,
@@ -517,6 +519,7 @@ impl AudioPlayer {
             output: output::Output::new()?,
             upgrades: None,
             sink: None,
+            silence_us: Arc::default(),
             spatial_audio_enabled: Arc::new(AtomicBool::new(false)),
             spatial_strength: Arc::new(AtomicU32::new(100)),
             volume: VolumeMemory::new(),
@@ -545,10 +548,10 @@ impl AudioPlayer {
         let (sink, queue) = Sink::new();
         // 新 sink 默认音量是 1.0，先把用户设置的音量套上再出声。
         self.volume.apply_to(&sink);
-        sink.append(
-            SpatialSource::new(source, Arc::clone(&self.spatial_audio_enabled))
-                .with_strength(Arc::clone(&self.spatial_strength)),
-        );
+        let spatial = SpatialSource::new(source, Arc::clone(&self.spatial_audio_enabled))
+            .with_strength(Arc::clone(&self.spatial_strength));
+        self.silence_us = Arc::default();
+        sink.append(prefetch::Prefetch::new(spatial, self.silence_us.clone()));
         sink.play();
         self.output.connect(queue);
         self.sink = Some(Arc::new(sink));
@@ -598,7 +601,9 @@ impl AudioPlayer {
     }
 
     pub fn position(&self) -> Option<Duration> {
-        self.sink.as_deref().map(Sink::get_pos)
+        let position = self.sink.as_ref()?.get_pos();
+        let silence = Duration::from_micros(self.silence_us.load(Ordering::Relaxed));
+        Some(position.saturating_sub(silence))
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -1372,7 +1377,8 @@ mod spatial {
                 shadow_left: 0.0,
                 shadow_right: 0.0,
                 shadow_coeff: one_pole_coeff(HEAD_SHADOW_HZ, sample_rate),
-                reflection: vec![0.0; reflection_len],
+                // 取 2 的幂，用位掩码代替每帧十二次取余。
+                reflection: vec![0.0; reflection_len.next_power_of_two()],
                 reflection_index: 0,
                 early_delays_left,
                 early_delays_right,
@@ -1446,7 +1452,7 @@ mod spatial {
             // 3) 早期反射：从单声道和里取，左右不同延迟与极性——
             //    同一个反射在两只耳朵里的到达时间不同，方位与房间尺寸都在这里。
             self.reflection[self.reflection_index] = mid;
-            let reflection_len = self.reflection.len();
+            let mask = self.reflection.len() - 1;
             let mut early_left = 0.0;
             let mut early_right = 0.0;
             for (tap, (delay_left, delay_right)) in self
@@ -1455,14 +1461,12 @@ mod spatial {
                 .zip(self.early_delays_right.iter())
                 .enumerate()
             {
-                let read_left =
-                    (self.reflection_index + reflection_len - delay_left) % reflection_len;
-                let read_right =
-                    (self.reflection_index + reflection_len - delay_right) % reflection_len;
+                let read_left = self.reflection_index.wrapping_sub(*delay_left) & mask;
+                let read_right = self.reflection_index.wrapping_sub(*delay_right) & mask;
                 early_left += self.reflection[read_left] * EARLY_GAINS_LEFT[tap];
                 early_right += self.reflection[read_right] * EARLY_GAINS_RIGHT[tap];
             }
-            self.reflection_index = (self.reflection_index + 1) % reflection_len;
+            self.reflection_index = (self.reflection_index + 1) & mask;
             let early_left = early_left * EARLY_GAIN;
             let early_right = early_right * EARLY_GAIN;
 

@@ -1,7 +1,7 @@
 //! 跟随系统默认输出设备。切换时只重建输出流，保留解码器和 Sink。
 use rodio::cpal::{self, traits::HostTrait};
 use rodio::queue::SourcesQueueOutput;
-use rodio::{Device, OutputStream, OutputStreamBuilder, Source};
+use rodio::{Device, DeviceTrait, OutputStream, OutputStreamBuilder, Source};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,12 +18,17 @@ impl Endpoint {
     fn open(device: Device) -> Result<Self, String> {
         let failed = Arc::new(AtomicBool::new(false));
         let signal = failed.clone();
-        let mut stream = OutputStreamBuilder::from_device(device.clone())
-            .and_then(|builder| {
-                builder
-                    .with_error_callback(move |_| signal.store(true, Ordering::Release))
-                    .open_stream_or_fallback()
-            })
+        let config = device
+            .default_output_config()
+            .map_err(|error| format!("无法读取系统音频配置: {error}"))?;
+        // 预读能吸收解码抖动，设备缓冲则覆盖输出线程被系统短暂抢占的情况。
+        let frames = config.sample_rate().0 / 20;
+        let mut stream = OutputStreamBuilder::default()
+            .with_device(device.clone())
+            .with_supported_config(&config)
+            .with_buffer_size(cpal::BufferSize::Fixed(frames))
+            .with_error_callback(move |_| signal.store(true, Ordering::Release))
+            .open_stream_or_fallback()
             .map_err(|error| format!("无法打开系统音频设备: {error}"))?;
         stream.log_on_drop(false);
         Ok(Self {
@@ -43,7 +48,6 @@ fn same_device(left: &Device, right: &Device) -> bool {
 
 #[cfg(not(windows))]
 fn same_device(left: &Device, right: &Device) -> bool {
-    use rodio::DeviceTrait;
     left.name().ok() == right.name().ok()
 }
 
