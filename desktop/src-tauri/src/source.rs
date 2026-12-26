@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use wcmusic_core::{
-    SourceEnvironment, TrackSource, resolve_source_url_with_proxy, validate_source_script,
+    SourceEnvironment, TrackSource, parse_script_metadata, resolve_source_url_with_proxy,
+    validate_source_script,
 };
 
 /// 默认内置音源。它与下面两个脚本一起组成“内部音乐”。
@@ -82,6 +83,7 @@ pub struct ImportedSource {
     pub name: String,
     pub script: String,
     /// 脚本声明的平台能力（导入时校验得到）。
+    #[serde(default)]
     pub capabilities: Vec<String>,
 }
 
@@ -118,7 +120,7 @@ impl Default for SourceStore {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct PersistedSourceStore {
-    imported: Vec<PersistedImportedSource>,
+    imported: Vec<ImportedSource>,
     next_imported_id: u64,
 }
 
@@ -129,13 +131,6 @@ impl Default for PersistedSourceStore {
             next_imported_id: 0,
         }
     }
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct PersistedImportedSource {
-    id: u64,
-    name: String,
-    script: String,
 }
 
 impl SourceStore {
@@ -179,22 +174,12 @@ impl SourceStore {
                 eprintln!("忽略重复的导入音源 ID：{}", source.id);
                 continue;
             }
-            let Ok(manifest) = validate_source_script(&source.script, SourceEnvironment::Desktop)
-            else {
-                eprintln!("忽略无法验证的已导入音源：{}", source.name);
+            // 导入时已执行完整校验。启动只读脚本头，避免在首屏前执行脚本及其网络请求。
+            if parse_script_metadata(&source.script).is_err() {
+                eprintln!("忽略缺少音源信息的脚本：{}", source.name);
                 continue;
-            };
-            let capabilities = manifest
-                .sources
-                .iter()
-                .map(|source| source.name.clone())
-                .collect();
-            store.imported.push(ImportedSource {
-                id: source.id,
-                name: source.name,
-                script: source.script,
-                capabilities,
-            });
+            }
+            store.imported.push(source);
         }
         store.next_imported_id = persisted.next_imported_id.max(
             store
@@ -215,15 +200,7 @@ impl SourceStore {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("创建音源保存目录失败：{error}"))?;
         let persisted = PersistedSourceStore {
-            imported: self
-                .imported
-                .iter()
-                .map(|source| PersistedImportedSource {
-                    id: source.id,
-                    name: source.name.clone(),
-                    script: source.script.clone(),
-                })
-                .collect(),
+            imported: self.imported.clone(),
             next_imported_id: self.next_imported_id,
         };
         let json = serde_json::to_vec_pretty(&persisted)
@@ -547,6 +524,24 @@ mod tests {
     }
 
     #[test]
+    fn startup_restores_legacy_sources_without_executing_scripts() {
+        let path = std::env::temp_dir().join(format!("wcmusic-legacy-{}.json", fastrand::u64(..)));
+        let script = "/**\n * @name legacy\n */\nthrow new Error('offline');";
+        let data = serde_json::json!({
+            "imported": [
+                {"id": 3, "name": "legacy", "script": script},
+                {"id": 4, "name": "missing header", "script": ""}
+            ]
+        });
+        std::fs::write(&path, data.to_string()).unwrap();
+        let store = SourceStore::load_from(path.clone());
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(store.list().len(), 2);
+        assert_eq!(store.scripts().last().unwrap(), script);
+        assert_eq!(store.next_imported_id, 4);
+    }
+
+    #[test]
     fn imported_sources_survive_reload_and_default_to_internal_music() {
         let directory = std::env::temp_dir().join(format!(
             "wcmusic-source-store-test-{}-{}",
@@ -579,6 +574,7 @@ mod tests {
         assert_eq!(sources.len(), 2);
         assert_eq!(sources[1].id, imported.id);
         assert_eq!(sources[1].name, imported.name);
+        assert_eq!(sources[1].capabilities, imported.capabilities);
         assert!(sources[0].active);
         assert!(!sources[1].active);
         assert_eq!(loaded.next_imported_id, 1);

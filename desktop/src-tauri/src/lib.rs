@@ -19,9 +19,11 @@ pub fn run() {
 
     use ely_core::theme::Mode;
     use gpui::*;
+    // 让曲库和设置的读取与图形系统、字体初始化并行。
+    let startup = std::thread::spawn(state::AppState::load);
     gpui_platform::application()
         .with_assets(ely_core::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             ely_core::init(cx).expect("Ely 组件初始化失败");
             if let Err(error) = cx.text_system().add_fonts(vec![
                 Cow::Borrowed(include_bytes!("../../../assets/fonts/MiSans-Regular.ttf")),
@@ -32,7 +34,7 @@ pub fn run() {
                 eprintln!("注册 MiSans 字体失败：{error}");
             }
             cx.set_app_identity("com.wcmusic.desktop", "WCMusic");
-            let state = std::sync::Arc::new(state::AppState::load());
+            let state = std::sync::Arc::new(startup.join().expect("加载应用状态失败"));
             let settings = state.settings();
             let theme = if settings.dark_theme {
                 Mode::Dark
