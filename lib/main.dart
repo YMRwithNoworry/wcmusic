@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -15,6 +16,7 @@ import 'data/services/desktop_window_service.dart';
 import 'data/services/diagnostic_log.dart';
 import 'data/services/player_service.dart';
 import 'ui/features/player/player_view_model.dart';
+import 'ui/features/player/android_media_handler.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -39,6 +41,7 @@ class _StartupState extends State<_Startup> {
   late final Map<String, String> _builtInSources;
   late final MemorySourceRepository _sourceRepository;
   late final PlayerViewModel _viewModel;
+  AndroidMediaHandler? _mediaHandler;
   late final Future<void> _initialLoad;
 
   @override
@@ -79,6 +82,11 @@ class _StartupState extends State<_Startup> {
       DiagnosticLog.record('开始初始化播放器');
       MediaKit.ensureInitialized();
       await widget.playerService.initialize();
+      if (!mounted) return;
+      if (Platform.isAndroid) {
+        _mediaHandler = AndroidMediaHandler(_viewModel);
+        unawaited(_mediaHandler!.initialize());
+      }
       DiagnosticLog.record('播放器初始化完成');
       final scripts = await _loadBuiltInSources();
       await _initialLoad;
@@ -97,6 +105,7 @@ class _StartupState extends State<_Startup> {
 
   @override
   void dispose() {
+    _mediaHandler?.dispose();
     _viewModel.dispose();
     super.dispose();
   }

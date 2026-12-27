@@ -1,6 +1,8 @@
 package com.wcmusic.app
 
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -46,6 +48,15 @@ internal object DiagnosticLog {
 
     // 和写入共用队列，确保分享的快照包含点击之前的事件。
     fun share(activity: Activity, done: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                val manager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val media = manager.activeNotifications.any {
+                    it.notification.extras.containsKey(Notification.EXTRA_MEDIA_SESSION)
+                }
+                record(activity, "导出时存在绑定媒体会话的通知=$media")
+            }.onFailure { record(activity, "查询媒体通知失败 ${it.javaClass.simpleName}") }
+        }
         writer.execute {
             val intent = runCatching {
                 val dir = File(activity.cacheDir, "shared-logs")

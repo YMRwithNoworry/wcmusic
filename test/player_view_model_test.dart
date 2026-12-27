@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:audio_service/audio_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wcmusic/data/repositories/memory_music_repository.dart';
 import 'package:wcmusic/data/repositories/memory_source_repository.dart';
@@ -12,11 +13,66 @@ import 'package:wcmusic/domain/models/playback_mode.dart';
 import 'package:wcmusic/domain/models/playback_quality.dart';
 import 'package:wcmusic/domain/models/track.dart';
 import 'package:wcmusic/domain/repositories/source_repository.dart';
+import 'package:wcmusic/ui/features/player/android_media_handler.dart';
 import 'package:wcmusic/ui/features/player/player_view_model.dart';
 
 import 'test_support.dart';
 
 void main() {
+  test(
+    'Android media session follows playback without floating lyrics',
+    () async {
+      final player = FakePlayerService();
+      final tracks = [
+        testLibraryTracks.first.copyWith(
+          uri: '/first.mp3',
+          artworkUri: 'https://example.org/art.jpg',
+        ),
+        testLibraryTracks[1].copyWith(uri: '/second.mp3', artworkUri: ''),
+      ];
+      final model = PlayerViewModel(
+        musicRepository: MemoryMusicRepository(initialTracks: tracks),
+        sourceRepository: MemorySourceRepository(),
+        onlineSearchService: FakeOnlineSearchService(),
+        playerService: player,
+        lyricService: _FakeLyricService(),
+      );
+      addTearDown(model.dispose);
+      await model.load();
+      final handler = AndroidMediaHandler(model);
+      model.addListener(handler.sync);
+      addTearDown(handler.dispose);
+      expect(model.floatingLyricsEnabled, isFalse);
+      await model.playTrack(tracks.first);
+      final item = handler.mediaItem.value!;
+      expect(item.title, tracks.first.title);
+      expect(item.artist, tracks.first.artist);
+      expect(item.artUri.toString(), tracks.first.artworkUri);
+      expect(item.duration, tracks.first.duration);
+      expect(handler.playbackState.value.playing, isTrue);
+      await handler.pause();
+      await handler.pause();
+      expect(model.isPlaying, isFalse);
+      await handler.seek(const Duration(seconds: 14));
+      expect(handler.playbackState.value.updatePosition, player.soughtPosition);
+      await handler.play();
+      expect(model.isPlaying, isTrue);
+      await handler.skipToNext();
+      expect(handler.mediaItem.value!.id, tracks.last.id);
+      expect(handler.mediaItem.value!.artUri, isNull);
+      await handler.skipToPrevious();
+      expect(handler.mediaItem.value!.id, tracks.first.id);
+      await handler.stop();
+      expect(model.isPlaying, isFalse);
+      expect(
+        handler.playbackState.value.processingState,
+        AudioProcessingState.idle,
+      );
+      await model.playTrack(testLibraryTracks.last);
+      expect(handler.mediaItem.value, isNull);
+    },
+  );
+
   test(
     'keeps play and pause state aligned with synchronous player events',
     () async {

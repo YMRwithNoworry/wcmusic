@@ -8,11 +8,11 @@ import android.provider.Settings
 import android.view.MotionEvent
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
-import io.flutter.embedding.android.FlutterActivity
+import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity() {
+class MainActivity : AudioServiceActivity() {
     private var touchCount = 0
 
     override fun onResume() {

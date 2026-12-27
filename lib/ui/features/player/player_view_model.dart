@@ -21,6 +21,8 @@ import '../../../domain/models/track.dart';
 import '../../../domain/repositories/music_repository.dart';
 import '../../../domain/repositories/source_repository.dart';
 
+enum PlaybackPhase { idle, loading, ready }
+
 class PlayerViewModel extends ChangeNotifier {
   static const _sourceResolveTimeout = Duration(seconds: 10);
 
@@ -95,6 +97,7 @@ class PlayerViewModel extends ChangeNotifier {
   Track? current;
   bool isLoading = true;
   bool isPlaying = false;
+  PlaybackPhase playbackPhase = PlaybackPhase.idle;
   Duration position = Duration.zero;
   Duration duration = Duration.zero;
   Duration buffered = Duration.zero;
@@ -575,6 +578,8 @@ class PlayerViewModel extends ChangeNotifier {
   Future<void> playTrack(Track track) async {
     DiagnosticLog.record('播放请求 ${track.source.name} ${playbackQuality.sourceValue}');
     final generation = ++_playGeneration;
+    playbackPhase = PlaybackPhase.loading;
+    isPlaying = false;
     current = track;
     position = Duration.zero;
     duration = track.duration;
@@ -633,6 +638,7 @@ class PlayerViewModel extends ChangeNotifier {
     }
 
     if (playbackTrack.uri.isEmpty) {
+      playbackPhase = PlaybackPhase.idle;
       message ??= playbackTrack.source == TrackSource.local
           ? '本地歌曲文件不可用'
           : '该歌曲暂无可用的播放地址';
@@ -658,12 +664,14 @@ class PlayerViewModel extends ChangeNotifier {
         await playerService.play(finalTrack);
         if (generation != _playGeneration) return;
         DiagnosticLog.record('播放器已接受播放请求');
+        playbackPhase = PlaybackPhase.ready;
         isPlaying = true;
         current = finalTrack;
         message = null;
       } on Object catch (error) {
         if (generation != _playGeneration) return;
         DiagnosticLog.failure('播放', error);
+        playbackPhase = PlaybackPhase.idle;
         message = '播放失败：$error';
         isPlaying = false;
       }
@@ -734,9 +742,14 @@ class PlayerViewModel extends ChangeNotifier {
 
   Future<void> togglePlayback() async {
     if (current == null) return;
+    if (playbackPhase == PlaybackPhase.loading) return;
     if (current!.uri.isEmpty) {
       message = '演示曲目没有音频地址';
       notifyListeners();
+      return;
+    }
+    if (playbackPhase == PlaybackPhase.idle) {
+      await playTrack(current!);
       return;
     }
     final shouldPlay = !isPlaying;
@@ -873,6 +886,7 @@ class PlayerViewModel extends ChangeNotifier {
     }
     if (next == null) {
       await playerService.stop();
+      playbackPhase = PlaybackPhase.idle;
       isPlaying = false;
       position = Duration.zero;
       notifyListeners();
