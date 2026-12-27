@@ -109,6 +109,7 @@ class PlayerViewModel extends ChangeNotifier {
   bool isDownloading = false;
   double? downloadProgress;
   List<LyricLine> lyrics = const [];
+  String lyricsStatus = '正在加载歌词…';
   int currentLyricIndex = -1;
   late bool backgroundPlayback = windowLifecycleService?.closeToTray ?? true;
   String query = '';
@@ -908,8 +909,9 @@ class PlayerViewModel extends ChangeNotifier {
     if (maximum <= 0) return;
     final target = Duration(milliseconds: value.round().clamp(0, maximum));
     position = target;
-    await playerService.seek(target);
+    _syncLyrics(target);
     notifyListeners();
+    await playerService.seek(target);
   }
 
   Future<void> setVolume(double value) async {
@@ -969,8 +971,6 @@ class PlayerViewModel extends ChangeNotifier {
           } else {
             await _loadLyrics(track);
           }
-        } else {
-          _lyricGeneration++;
         }
       }
     } on Object catch (error) {
@@ -1016,6 +1016,7 @@ class PlayerViewModel extends ChangeNotifier {
 
   Future<void> _loadLyrics(Track track) async {
     final generation = ++_lyricGeneration;
+    lyricsStatus = '正在加载歌词…';
     lyrics = const [];
     currentLyricIndex = -1;
     await floatingLyricsService.update(
@@ -1038,6 +1039,7 @@ class PlayerViewModel extends ChangeNotifier {
       if (generation != _lyricGeneration || current?.id != track.id) return;
       lyrics = loaded;
       if (loaded.isEmpty) {
+        lyricsStatus = '暂无歌词';
         await floatingLyricsService.update(
           title: '${track.title} · ${track.artist}',
           currentLine: '暂无歌词',
@@ -1048,6 +1050,7 @@ class PlayerViewModel extends ChangeNotifier {
       }
     } on Object {
       if (generation != _lyricGeneration || current?.id != track.id) return;
+      lyricsStatus = '歌词暂时不可用';
       await floatingLyricsService.update(
         title: '${track.title} · ${track.artist}',
         currentLine: '歌词暂时不可用',

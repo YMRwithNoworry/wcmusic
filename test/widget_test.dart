@@ -9,6 +9,7 @@ import 'package:wcmusic/app.dart';
 import 'package:wcmusic/data/repositories/memory_music_repository.dart';
 import 'package:wcmusic/data/repositories/memory_source_repository.dart';
 import 'package:wcmusic/data/services/native_core_bridge.dart';
+import 'package:wcmusic/domain/models/lyric_line.dart';
 import 'package:wcmusic/data/services/online_search_service.dart';
 import 'package:wcmusic/data/services/track_download_service.dart';
 import 'package:wcmusic/ui/core/remote_artwork.dart';
@@ -457,6 +458,97 @@ void main() {
     expect(find.byType(PlaybackProgress), findsOneWidget);
     expect(find.byKey(const ValueKey('floatingLyricsToggle')), findsWidgets);
   });
+
+  testWidgets(
+    'portrait player keeps remote artwork above synchronized lyrics',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(393, 853);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final model = PlayerViewModel(
+        musicRepository: MemoryMusicRepository(),
+        sourceRepository: MemorySourceRepository(),
+        onlineSearchService: FakeOnlineSearchService(),
+        playerService: FakePlayerService(),
+      );
+      addTearDown(model.dispose);
+      model.current = testLibraryTracks.first.copyWith(
+        artworkUri: 'https://example.org/art.jpg',
+      );
+      model.lyrics = List.generate(
+        10,
+        (i) => LyricLine(
+          time: Duration(seconds: 4 * i),
+          text: i == 0 ? '星河入梦' : '第$i句',
+          translation: i.isOdd
+              ? 'A translation that wraps over multiple lines'
+              : null,
+        ),
+      );
+      await model.seek(2000);
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: model,
+          child: const MaterialApp(home: NowPlayingView()),
+        ),
+      );
+      await tester.pump();
+      final cover = find.descendant(
+        of: find.byType(Hero),
+        matching: find.byType(RemoteArtwork),
+      );
+      final rect = tester.getRect(cover);
+      expect(rect.width, greaterThan(200));
+      expect(rect.width, rect.height);
+      expect(
+        find.ancestor(of: cover, matching: find.byType(ClipRRect)),
+        findsOneWidget,
+      );
+      expect(
+        rect.bottom,
+        lessThan(tester.getTopLeft(find.byType(SingleChildScrollView)).dy),
+      );
+      final line = tester.widget<Text>(find.text('星河入梦'));
+      final spans = (line.textSpan! as TextSpan).children!;
+      expect(spans.first.style!.color, Colors.white);
+      expect(spans.last.style!.color, Colors.white54);
+      final last = find.text('第9句');
+      final start = tester.getTopLeft(last).dy;
+      await model.seek(37000);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 160));
+      final during = tester.getTopLeft(last).dy;
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(during, lessThan(start));
+      expect(during, greaterThan(tester.getTopLeft(last).dy));
+      expect(last.hitTestable(), findsOneWidget);
+      tester.view.physicalSize = const Size(360, 640);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(last.hitTestable(), findsOneWidget);
+      expect(
+        tester.getBottomLeft(find.byTooltip('关闭聚焦播放')).dy,
+        lessThan(tester.getTopLeft(find.byType(PlaybackProgress)).dy),
+      );
+      expect(find.byType(Slider).hitTestable(), findsNWidgets(2));
+      await tester.drag(
+        find.byType(SingleChildScrollView),
+        const Offset(0, 120),
+      );
+      await tester.pump();
+      await tester.tap(find.byTooltip('跟随播放进度'));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(last.hitTestable(), findsOneWidget);
+      expect(find.byTooltip('跟随播放进度'), findsNothing);
+    },
+  );
 
   testWidgets('offers three qualities for an online track download', (
     tester,
