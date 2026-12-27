@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -5,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:wcmusic/app.dart';
 import 'package:wcmusic/data/repositories/memory_music_repository.dart';
 import 'package:wcmusic/data/repositories/memory_source_repository.dart';
+import 'package:wcmusic/data/services/native_core_bridge.dart';
 import 'package:wcmusic/data/services/online_search_service.dart';
 import 'package:wcmusic/data/services/track_download_service.dart';
 import 'package:wcmusic/ui/core/remote_artwork.dart';
@@ -16,7 +19,50 @@ import 'package:wcmusic/domain/models/track.dart';
 
 import 'test_support.dart';
 
+class _PendingValidation extends NativeCoreBridge {
+  final result = Completer<Map<String, dynamic>?>();
+
+  @override
+  Future<Map<String, dynamic>?> validateSourceAsync(String script) =>
+      result.future;
+}
+
 void main() {
+  testWidgets('内置音源仍在校验时，手机底栏可以响应触摸', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(393, 852));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final bridge = _PendingValidation();
+    final scripts = <String, String>{};
+    final repository = MemorySourceRepository(
+      nativeCore: bridge,
+      builtInScripts: scripts,
+    );
+    final model = PlayerViewModel(
+      musicRepository: MemoryMusicRepository(initialTracks: testLibraryTracks),
+      sourceRepository: repository,
+      onlineSearchService: FakeOnlineSearchService(),
+      playerService: FakePlayerService(),
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(value: model, child: const WcMusicApp()),
+    );
+    scripts['测试源'] = '/**\n * @name 测试源\n */';
+    final refresh = repository.refreshBuiltInSources();
+    await tester.pump();
+    await tester.tap(find.text('搜索').first);
+    await tester.pumpAndSettle();
+    expect(find.text('在线搜索'), findsOneWidget);
+    expect(await repository.loadSources(), isEmpty);
+    bridge.result.complete(null);
+    await refresh;
+    await model.reloadSources();
+    await tester.pumpAndSettle();
+    expect(model.sources.single.name, '测试源');
+    expect(find.text('在线搜索'), findsOneWidget);
+  });
+
   testWidgets('renders the music workspace', (tester) async {
     final viewModel = PlayerViewModel(
       musicRepository: MemoryMusicRepository(initialTracks: testLibraryTracks),

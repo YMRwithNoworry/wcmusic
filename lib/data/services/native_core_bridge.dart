@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 
@@ -80,6 +81,12 @@ class NativeCoreBridge {
 
   bool get isLoaded => _library != null;
   String get version => isLoaded ? _version!().toDartString() : 'dart-fallback';
+
+  Future<Map<String, dynamic>?> validateSourceAsync(String script) async {
+    if (!isLoaded) return validateSource(script);
+    // Rust 会同步等待 QuickJS 线程退出。只传脚本文本，在工作 isolate 内打开动态库。
+    return Isolate.run(() => NativeCoreBridge().validateSource(script));
+  }
 
   Map<String, dynamic>? validateSource(String script) {
     if (!isLoaded) return null;

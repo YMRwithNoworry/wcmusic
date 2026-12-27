@@ -75,9 +75,12 @@ class _StartupState extends State<_Startup> {
       await widget.windowService.initialize();
       MediaKit.ensureInitialized();
       await widget.playerService.initialize();
-      _builtInSources.addAll(await _loadBuiltInSources());
+      final scripts = await _loadBuiltInSources();
       await _initialLoad;
+      if (!mounted) return;
+      _builtInSources.addAll(scripts);
       await _sourceRepository.refreshBuiltInSources();
+      if (!mounted) return;
       await _viewModel.reloadSources();
     } on Object catch (error) {
       debugPrint('后台启动初始化失败：$error');

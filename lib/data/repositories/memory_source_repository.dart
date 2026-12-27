@@ -25,6 +25,7 @@ class MemorySourceRepository implements SourceRepository {
   final List<SourceScript> _sources = [];
   String? _selectedSourceId;
   bool _loaded = false;
+  Future<void>? _loading;
 
   @override
   Future<List<SourceScript>> loadSources() async {
@@ -51,7 +52,7 @@ class MemorySourceRepository implements SourceRepository {
   @override
   Future<SourceScript> importScript(String rawScript) async {
     await _ensureLoaded();
-    final nativeResult = _nativeCore.validateSource(rawScript);
+    final nativeResult = await _nativeCore.validateSourceAsync(rawScript);
     final data = nativeResult != null && nativeResult['ok'] == true
         ? nativeResult['data']
         : null;
@@ -88,14 +89,7 @@ class MemorySourceRepository implements SourceRepository {
 
   Future<void> refreshBuiltInSources() async {
     await _ensureLoaded();
-    _sources.removeWhere(
-      (source) => source.id.startsWith(builtInSourceIdPrefix),
-    );
-    _addBuiltInSources();
-    if (_selectedSourceId != null &&
-        !_sources.any((source) => source.id == _selectedSourceId)) {
-      _selectedSourceId = null;
-    }
+    await _updateBuiltInSources(replace: true);
   }
 
   @override
@@ -204,27 +198,28 @@ class MemorySourceRepository implements SourceRepository {
     return completer.future;
   }
 
-  Future<void> _ensureLoaded() async {
-    if (_loaded) return;
+  Future<void> _ensureLoaded() {
+    if (_loaded) return Future.value();
+    return _loading ??= _load().whenComplete(() => _loading = null);
+  }
+
+  Future<void> _load() async {
     final storage = _storage;
     final stored = await storage?.read() ?? const [];
     _selectedSourceId = await storage?.readSelectedSourceId();
     _sources
       ..clear()
       ..addAll(stored.map(_decode));
-    _addBuiltInSources();
-    if (_selectedSourceId != null &&
-        !_sources.any((source) => source.id == _selectedSourceId)) {
-      _selectedSourceId = null;
-    }
+    await _updateBuiltInSources(replace: false);
     _loaded = true;
   }
 
-  void _addBuiltInSources() {
-    for (final entry in builtInScripts.entries) {
+  Future<void> _updateBuiltInSources({required bool replace}) async {
+    final updates = <SourceScript>[];
+    for (final entry in builtInScripts.entries.toList()) {
       final name = entry.key;
       final script = entry.value;
-      final nativeResult = _nativeCore.validateSource(script);
+      final nativeResult = await _nativeCore.validateSourceAsync(script);
       final data = nativeResult != null && nativeResult['ok'] == true
           ? nativeResult['data']
           : null;
@@ -242,10 +237,7 @@ class MemorySourceRepository implements SourceRepository {
         );
       }
       final sourceId = 'wcmusic-built-in-$name';
-      _sources.removeWhere(
-        (source) => source.id == sourceId || source.name == name,
-      );
-      _sources.add(
+      updates.add(
         SourceScript(
           id: sourceId,
           name: name,
@@ -258,6 +250,22 @@ class MemorySourceRepository implements SourceRepository {
           isBuiltIn: true,
         ),
       );
+    }
+    // 等所有脚本准备好后再替换，刷新期间仍可使用已有音源。
+    if (replace) {
+      _sources.removeWhere(
+        (source) => source.id.startsWith(builtInSourceIdPrefix),
+      );
+    }
+    for (final update in updates) {
+      _sources.removeWhere(
+        (source) => source.id == update.id || source.name == update.name,
+      );
+      _sources.add(update);
+    }
+    if (_selectedSourceId != null &&
+        !_sources.any((source) => source.id == _selectedSourceId)) {
+      _selectedSourceId = null;
     }
   }
 
