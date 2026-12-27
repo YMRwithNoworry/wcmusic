@@ -236,9 +236,9 @@ jobs:
           "$tools" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias wcmusic \
             --ks-pass env:ANDROID_RELEASE_PASSWORD --v4-signing-enabled false --out "$signed" "$apk"
           unset ANDROID_RELEASE_PASSWORD
-          certs=$("$tools" verify --print-certs "$signed")
-          actual=$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$certs")
-          echo "Android 签名证书 SHA-256: $actual"
+          "$tools" verify --verbose --print-certs "$signed" | tee "$RUNNER_TEMP/apk-certs.txt"
+          # 不同 build-tools 版本会在签名者名称中附加 SDK 范围。
+          actual=$(awk '/certificate SHA-256 digest:/ {print tolower($NF)}' "$RUNNER_TEMP/apk-certs.txt" | sort -u)
           [[ "$actual" == "8e640025b4009be0d49ff7f4bc93766841cab3a9d945a9c8504c13794f4bc198" ]]
       - uses: actions/upload-artifact@v4
         with:
