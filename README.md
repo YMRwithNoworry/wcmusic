@@ -94,10 +94,14 @@ Windows 桌面端本地构建可执行文件为 `desktop/src-tauri/target/releas
 | 类型 | 名称 | 内容 |
 | --- | --- | --- |
 | Secret | `CLOUDFLARE_API_TOKEN` | 限定目标账号、具备 `Account / Cloudflare Pages / Edit` 权限的 API Token |
+| Secret | `ANDROID_RELEASE_KEYSTORE_BASE64` | 固定的 Android 发布密钥库 `release.p12` 的 Base64 内容，别名为 `wcmusic` |
+| Secret | `ANDROID_RELEASE_PASSWORD` | PKCS12 密钥库与私钥共用的密码 |
 | Variable | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账号 ID |
 | Variable | `CLOUDFLARE_PAGES_PROJECT` | `wcmusic` |
 
 GitHub 发布使用内置 `GITHUB_TOKEN`，无需另配 GitHub Token。手动运行工作流可选择 `patch`、`minor`、`major` 或 `none`；`none` 用于重新发布当前版本。部署失败后可在 Actions 里选择“Re-run failed jobs”，无需重新构建应用。
+
+Android 正式版从 v1.2.218 开始使用固定证书。请加密备份用户主目录下的 `.android/wcmusic-release/`，其中包含 `release.p12` 和 `password`。本地正式构建使用这两个文件，换机器时应恢复原文件。CI 在签名后校验证书 SHA-256，校验失败会中止发布。开发调试可用 `flutter run`。
 
 ## 目录
 

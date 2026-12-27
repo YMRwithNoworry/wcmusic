@@ -26,6 +26,12 @@ function assertVersion(cwd, version) {
   assert.match(readFileSync(join(cwd, 'pubspec.yaml'), 'utf8'), new RegExp(`version: ${version.replaceAll('.', '\\.')}\\+47`));
 }
 
+test('Android upgrades advance beyond the published versionCode on older branches', () => fixture(cwd => {
+  manifest(cwd, '1.2.9', 12);
+  execute(cwd, 'scripts/release/bump-version.mjs', ['patch', 'v1.2.217', '170']);
+  assert.match(readFileSync(join(cwd, 'pubspec.yaml'), 'utf8'), /version: 1\.2\.218\+171/);
+}));
+
 test('old branches advance past the latest release and update Flutter build number', () => fixture(cwd => {
   manifest(cwd, '1.2.9');
   execute(cwd, 'scripts/release/bump-version.mjs', ['patch', 'v1.2.46']);

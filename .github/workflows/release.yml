@@ -54,7 +54,11 @@ jobs:
         env:
           BUMP: ${{ inputs.bump || 'patch' }}
           LATEST: ${{ steps.latest.outputs.tag }}
-        run: node scripts/release/bump-version.mjs "$BUMP" "$LATEST"
+        run: |
+          set -euo pipefail
+          latest_build=$(git show "refs/tags/$LATEST:pubspec.yaml" | sed -nE 's/^version: [0-9.]+\+([0-9]+)[[:space:]]*$/\1/p')
+          [[ "$latest_build" =~ ^[0-9]+$ ]]
+          node scripts/release/bump-version.mjs "$BUMP" "$LATEST" "$latest_build"
       - id: source
         name: 写回版本并锁定构建提交
         env:
@@ -201,6 +205,8 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: flutter pub get
       - name: 构建 Flutter Android arm64 APK
+        env:
+          WCMUSIC_SIGN_AFTER_BUILD: "true"
         run: |
           set -o pipefail
           if ! flutter build apk --release --target-platform android-arm64 2>&1 | tee "$RUNNER_TEMP/android-build.log"; then
@@ -209,16 +215,31 @@ jobs:
             done < <(tail -n 40 "$RUNNER_TEMP/android-build.log")
             exit 1
           fi
-      - name: 收集 APK
+      - name: 签署 APK 并核对固定发布证书
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_PASSWORD: ${{ secrets.ANDROID_RELEASE_PASSWORD }}
         run: |
+          set -euo pipefail
+          : "${ANDROID_RELEASE_KEYSTORE_BASE64:?缺少 Android 发布密钥库}"
+          : "${ANDROID_RELEASE_PASSWORD:?缺少 Android 发布密码}"
           apk=build/app/outputs/flutter-apk/app-release.apk
-          if [[ ! -s "$apk" ]]; then
-            printf 'Expected arm64 release APK at %s\n' "$apk"
-            exit 1
-          fi
+          test -s "$apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          test -x "$tools"
+          keystore=$(mktemp "$RUNNER_TEMP/wcmusic.XXXXXXXX")
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset ANDROID_RELEASE_KEYSTORE_BASE64
           mkdir -p dist
-          cp "$apk" dist/wcmusic-android-arm64.apk
-          test -s dist/wcmusic-android-arm64.apk
+          signed=dist/wcmusic-android-arm64.apk
+          "$tools" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias wcmusic \
+            --ks-pass env:ANDROID_RELEASE_PASSWORD --v4-signing-enabled false --out "$signed" "$apk"
+          unset ANDROID_RELEASE_PASSWORD
+          certs=$("$tools" verify --print-certs "$signed")
+          actual=$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$certs")
+          echo "Android 签名证书 SHA-256: $actual"
+          [[ "$actual" == "8e640025b4009be0d49ff7f4bc93766841cab3a9d945a9c8504c13794f4bc198" ]]
       - uses: actions/upload-artifact@v4
         with:
           name: android

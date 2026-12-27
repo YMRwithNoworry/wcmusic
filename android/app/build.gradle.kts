@@ -25,12 +25,18 @@ android {
         versionName = flutter.versionName
     }
 
-    buildTypes {
-        release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+    // CI 在编译后单独签名，Gradle 和构建依赖无需接触发布密钥。
+    if (System.getenv("WCMUSIC_SIGN_AFTER_BUILD") != "true") {
+        val signingDir = File(System.getProperty("user.home"), ".android/wcmusic-release")
+        val passwordFile = signingDir.resolve("password")
+        val releaseSigning = signingConfigs.create("release") {
+            storeFile = signingDir.resolve("release.p12")
+            storeType = "PKCS12"
+            keyAlias = "wcmusic"
+            storePassword = passwordFile.takeIf { it.isFile }?.readText()?.trim().orEmpty()
+            keyPassword = storePassword
         }
+        buildTypes.getByName("release").signingConfig = releaseSigning
     }
 }
 
