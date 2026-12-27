@@ -13,7 +13,13 @@ use wcmusic_core::{
 
 /// 把平台错误转换成界面可显示的文字。
 fn flatten<T>(result: Result<T, OnlineSearchError>) -> Result<T, String> {
-    result.map_err(|error| error.to_string())
+    result.map_err(|error| {
+        crate::diagnostics::record(match error {
+            OnlineSearchError::Network(_) => "在线服务请求失败",
+            OnlineSearchError::InvalidResponse(_) => "在线服务返回格式异常",
+        });
+        error.to_string()
+    })
 }
 
 /// 关键字搜索。`limit` 是每个平台返回的最大条数。

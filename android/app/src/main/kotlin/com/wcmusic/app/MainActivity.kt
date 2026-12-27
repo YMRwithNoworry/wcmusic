@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.MotionEvent
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -12,6 +13,35 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var touchCount = 0
+
+    override fun onResume() {
+        super.onResume()
+        touchCount = 0
+        DiagnosticLog.record(this, "Activity 前台")
+    }
+
+    override fun onPause() {
+        DiagnosticLog.record(this, "Activity 后台")
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        DiagnosticLog.record(this, "窗口焦点=$hasFocus")
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        val handled = super.dispatchTouchEvent(event)
+        if (action == MotionEvent.ACTION_DOWN && touchCount <= 8) touchCount++
+        if (touchCount <= 8 && (action == MotionEvent.ACTION_DOWN ||
+                action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            DiagnosticLog.record(this, "Android ${MotionEvent.actionToString(action)} handled=$handled flags=${event.flags}")
+        }
+        return handled
+    }
+
     private val channelName = "wcmusic/lyrics_overlay"
     private var lyricsEnabled = false
 
@@ -25,6 +55,18 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        DiagnosticLog.startup(this)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wcmusic/diagnostics")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "record" -> {
+                        DiagnosticLog.record(this, call.arguments as String)
+                        result.success(null)
+                    }
+                    "share" -> DiagnosticLog.share(this) { result.success(it) }
+                    else -> result.notImplemented()
+                }
+            }
         overlayChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         overlayChannel!!
             .setMethodCallHandler { call, result ->

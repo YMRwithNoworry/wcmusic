@@ -5914,6 +5914,7 @@ name = "wcmusic-desktop"
 version = "1.2.100"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "ely-core",
  "embed-resource",
  "fastrand",

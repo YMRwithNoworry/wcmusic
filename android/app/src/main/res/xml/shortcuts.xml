@@ -1,0 +1,10 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="share_log"
+        android:shortcutShortLabel="@string/share_log">
+        <intent
+            android:action="com.wcmusic.app.SHARE_LOG"
+            android:targetPackage="com.wcmusic.app"
+            android:targetClass="com.wcmusic.app.ShareLogActivity" />
+    </shortcut>
+</shortcuts>

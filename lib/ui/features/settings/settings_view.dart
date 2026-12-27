@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
+import '../../../data/services/diagnostic_log.dart';
 import '../../../domain/models/playback_quality.dart';
 import '../../core/app_theme_controller.dart';
 import '../../core/page_scaffold.dart';
@@ -18,6 +19,27 @@ class SettingsView extends StatefulWidget {
 
 class _SettingsViewState extends State<SettingsView> {
   bool _reduceMotion = false;
+  bool _sharing = false;
+
+  Future<void> _shareLog() async {
+    if (_sharing) return;
+    setState(() => _sharing = true);
+    try {
+      if (await DiagnosticLog.share()) return;
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('无法生成日志或打开分享面板')),
+      );
+    } on Object catch (error) {
+      DiagnosticLog.failure('分享日志', error);
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('无法打开分享面板，请稍后重试')));
+    } finally {
+      if (mounted) setState(() => _sharing = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -128,6 +150,14 @@ class _SettingsViewState extends State<SettingsView> {
           _SettingSection(
             title: '帮助与反馈',
             children: [
+              if (isAndroid)
+                ListTile(
+                  leading: const Icon(LucideIcons.fileText),
+                  title: const Text('日志'),
+                  subtitle: const Text('分享运行日志，包含设备型号和应用版本'),
+                  trailing: const Icon(LucideIcons.share2),
+                  onTap: _sharing ? null : _shareLog,
+                ),
               ListTile(
                 leading: const Icon(LucideIcons.messageSquare),
                 title: const Text('问题反馈'),
@@ -183,7 +213,7 @@ class _SettingSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return Ink(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(8, 16, 8, 8),
       decoration: BoxDecoration(

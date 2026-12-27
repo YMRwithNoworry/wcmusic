@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../../../data/services/audio_effect_settings_store.dart';
+import '../../../data/services/diagnostic_log.dart';
 import '../../../data/services/player_service.dart';
 import '../../../data/services/online_search_service.dart';
 import '../../../data/services/desktop_window_service.dart';
@@ -70,6 +71,7 @@ class PlayerViewModel extends ChangeNotifier {
       unawaited(_handleCompleted());
     });
     _errorSubscription = this.playerService.errors.listen((error) {
+      DiagnosticLog.record('播放器报告错误');
       message = '播放失败：$error';
       notifyListeners();
     });
@@ -223,6 +225,7 @@ class PlayerViewModel extends ChangeNotifier {
       unawaited(_upgradeEmptyPlatformFavorites());
       unawaited(_loadLyricsStyle());
     } on Object catch (error) {
+      DiagnosticLog.failure('载入音乐数据', error);
       message = '载入音乐数据失败：$error';
     } finally {
       isLoading = false;
@@ -236,6 +239,7 @@ class PlayerViewModel extends ChangeNotifier {
       selectedSourceId = await sourceRepository.loadSelectedSourceId();
       notifyListeners();
     } on Object catch (error) {
+      DiagnosticLog.failure('载入音源', error);
       message = '载入音源失败：$error';
       notifyListeners();
     }
@@ -568,6 +572,7 @@ class PlayerViewModel extends ChangeNotifier {
   }
 
   Future<void> playTrack(Track track) async {
+    DiagnosticLog.record('播放请求 ${track.source.name} ${playbackQuality.sourceValue}');
     final generation = ++_playGeneration;
     current = track;
     position = Duration.zero;
@@ -617,6 +622,7 @@ class PlayerViewModel extends ChangeNotifier {
         }
       } on Object catch (error) {
         if (generation != _playGeneration) return;
+        DiagnosticLog.failure('音源解析', error);
         message = error.toString().contains('不支持')
             ? '所选音源不支持 ${playbackTrack.source.name} 平台，请更换音源'
             : (track.uri.isEmpty ? '整曲解析失败，该歌曲暂无播放地址' : '整曲解析失败，已回退平台试听');
@@ -650,11 +656,13 @@ class PlayerViewModel extends ChangeNotifier {
         if (generation != _playGeneration) return;
         await playerService.play(finalTrack);
         if (generation != _playGeneration) return;
+        DiagnosticLog.record('播放器已接受播放请求');
         isPlaying = true;
         current = finalTrack;
         message = null;
       } on Object catch (error) {
         if (generation != _playGeneration) return;
+        DiagnosticLog.failure('播放', error);
         message = '播放失败：$error';
         isPlaying = false;
       }
@@ -812,6 +820,7 @@ class PlayerViewModel extends ChangeNotifier {
           ? '已下载到 $path'
           : '${downloadQualityLabel(quality)} 已下载到 $path';
     } on Object catch (error) {
+      DiagnosticLog.failure('下载', error);
       message = '下载失败：$error';
     } finally {
       isDownloading = false;
@@ -1153,6 +1162,7 @@ class PlayerViewModel extends ChangeNotifier {
     } on Object catch (error) {
       if (generation != _searchGeneration) return;
       onlineResults = const [];
+      DiagnosticLog.failure('在线搜索', error);
       onlineSearchError = '搜索失败，请检查网络后重试：$error';
     } finally {
       if (generation == _searchGeneration) {

@@ -49,6 +49,7 @@ impl AppState {
             .unwrap_or_else(|error| error.into_inner());
         update(&mut guard);
         if let Err(error) = guard.save() {
+            crate::diagnostics::record("保存设置失败");
             eprintln!("保存设置失败：{error}");
         }
         guard.clone()

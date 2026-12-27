@@ -12,11 +12,13 @@ import 'data/repositories/memory_source_repository.dart';
 import 'data/services/source_storage.dart';
 import 'data/services/online_search_service.dart';
 import 'data/services/desktop_window_service.dart';
+import 'data/services/diagnostic_log.dart';
 import 'data/services/player_service.dart';
 import 'ui/features/player/player_view_model.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  DiagnosticLog.initialize();
   LucideIcons.forceCompileTimeTreeShaking();
   final windowService = DesktopWindowService();
   final playerService = DeferredAudioPlayerService();
@@ -56,6 +58,7 @@ class _StartupState extends State<_Startup> {
     );
     _initialLoad = _viewModel.load();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      DiagnosticLog.record('首帧完成');
       await _finishStartup();
     });
   }
@@ -73,16 +76,21 @@ class _StartupState extends State<_Startup> {
     await Future<void>.delayed(const Duration(milliseconds: 80));
     try {
       await widget.windowService.initialize();
+      DiagnosticLog.record('开始初始化播放器');
       MediaKit.ensureInitialized();
       await widget.playerService.initialize();
+      DiagnosticLog.record('播放器初始化完成');
       final scripts = await _loadBuiltInSources();
       await _initialLoad;
       if (!mounted) return;
       _builtInSources.addAll(scripts);
+      DiagnosticLog.record('开始校验 ${scripts.length} 个内置音源');
       await _sourceRepository.refreshBuiltInSources();
       if (!mounted) return;
       await _viewModel.reloadSources();
-    } on Object catch (error) {
+      DiagnosticLog.record('启动完成，已加载 ${_viewModel.sources.length} 个音源');
+    } on Object catch (error, stack) {
+      DiagnosticLog.failure('启动初始化', error, stack);
       debugPrint('后台启动初始化失败：$error');
     }
   }

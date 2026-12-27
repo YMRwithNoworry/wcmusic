@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:wcmusic/app.dart';
 import 'package:wcmusic/data/repositories/memory_music_repository.dart';
@@ -28,6 +29,38 @@ class _PendingValidation extends NativeCoreBridge {
 }
 
 void main() {
+  testWidgets(
+    'Android 设置中的日志按钮请求系统分享',
+    (tester) async {
+      const channel = MethodChannel('wcmusic/diagnostics');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final model = PlayerViewModel(
+        musicRepository: MemoryMusicRepository(),
+        sourceRepository: MemorySourceRepository(),
+        onlineSearchService: FakeOnlineSearchService(),
+        playerService: FakePlayerService(),
+      );
+      addTearDown(model.dispose);
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(value: model, child: const WcMusicApp()),
+      );
+      await tester.tap(find.text('设置').first);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('日志'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('日志'));
+      await tester.pumpAndSettle();
+      expect(calls, ['share']);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   testWidgets('内置音源仍在校验时，手机底栏可以响应触摸', (tester) async {
     await tester.binding.setSurfaceSize(const Size(393, 852));
     addTearDown(() => tester.binding.setSurfaceSize(null));

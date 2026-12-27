@@ -1,6 +1,7 @@
 //! WCMusic 原生 Windows 客户端。Ely GPUI 界面直接调用 Rust 服务。
 
 mod audio;
+mod diagnostics;
 mod hotkey;
 mod local_music;
 mod lyrics;
@@ -19,6 +20,21 @@ pub fn run() {
 
     use ely_core::theme::Mode;
     use gpui::*;
+    diagnostics::record("Windows 客户端启动");
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(location) = info.location() {
+            let file = std::path::Path::new(location.file())
+                .file_name()
+                .unwrap_or_default();
+            diagnostics::record(&format!(
+                "异常退出或线程错误：{}:{}",
+                file.to_string_lossy(),
+                location.line()
+            ));
+        }
+        previous_hook(info);
+    }));
     // 让曲库和设置的读取与图形系统、字体初始化并行。
     let startup = std::thread::spawn(state::AppState::load);
     gpui_platform::application()
@@ -63,5 +79,6 @@ pub fn run() {
             })
             .expect("WCMusic 主窗口创建失败");
             cx.activate(true);
+            diagnostics::record("主窗口已创建");
         });
 }

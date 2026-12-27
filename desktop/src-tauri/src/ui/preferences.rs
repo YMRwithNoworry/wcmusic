@@ -886,7 +886,23 @@ impl Desktop {
         let about = setting_section(
             "关于",
             None,
-            vec![setting_row("版本更新", None, update_control, cx)],
+            vec![
+                setting_row("版本更新", None, update_control, cx),
+                setting_row(
+                    "运行日志",
+                    Some("在文件资源管理器中选中当前日志文件"),
+                    Button::new("reveal-log", "日志")
+                        .variant(ButtonVariant::Outline)
+                        .size(ControlSize::Sm)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Err(error) = crate::diagnostics::reveal() {
+                                this.status = Some(format!("打开日志失败：{error}"));
+                                cx.notify();
+                            }
+                        })),
+                    cx,
+                ),
+            ],
             cx,
         );
 

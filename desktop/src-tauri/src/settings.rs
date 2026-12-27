@@ -500,7 +500,7 @@ impl AppSettings {
         fs::write(path, json).map_err(|error| format!("写入设置失败：{error}"))
     }
 
-    fn path() -> Option<PathBuf> {
+    pub(crate) fn path() -> Option<PathBuf> {
         config_dir().map(|dir| dir.join("wcmusic").join("settings.json"))
     }
 }

@@ -82,6 +82,10 @@ impl Player {
                 aggregate_sources,
             )
         });
+        crate::diagnostics::record(&format!(
+            "播放请求：平台 {:?}，音质档位 {}，聚合音源 {}",
+            track.source, settings.quality_index, aggregate_sources
+        ));
         match request {
             Ok(request_id) => {
                 let new_track = self
@@ -102,7 +106,10 @@ impl Player {
                     self.load_track_media(settings.use_network_proxy, cx);
                 }
             }
-            Err(error) => self.snapshot.error = Some(error),
+            Err(error) => {
+                crate::diagnostics::record("播放请求失败");
+                self.snapshot.error = Some(error);
+            }
         }
         cx.notify();
     }
@@ -111,6 +118,15 @@ impl Player {
         let snapshot = self.state.with_playback(|player| player.snapshot());
         if snapshot.request_id != self.request_id || snapshot == self.snapshot {
             return;
+        }
+        if snapshot.error.is_some() && snapshot.error != self.snapshot.error {
+            crate::diagnostics::record("播放器错误");
+        } else if snapshot.playing != self.snapshot.playing {
+            crate::diagnostics::record(if snapshot.playing {
+                "正在播放"
+            } else {
+                "播放停止或暂停"
+            });
         }
         let recovered_track = self
             .track()
@@ -263,6 +279,7 @@ impl Player {
                         Ok(lines) => this.lines = lines,
                         Err(error) => {
                             this.lyrics_error = Some(error);
+                            crate::diagnostics::record("歌词加载失败");
                         }
                     };
                     cx.notify();
