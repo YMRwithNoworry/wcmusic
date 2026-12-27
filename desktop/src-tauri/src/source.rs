@@ -220,7 +220,14 @@ impl SourceStore {
     /// 脚本会被复制到拥有所有权的 `String` 中，异步任务因此不需要持有音源库锁。
     pub fn scripts(&self) -> Vec<String> {
         let mut scripts = self.built_in_scripts();
-        scripts.extend(self.imported.iter().map(|source| source.script.clone()));
+        for source in &self.imported {
+            if !scripts
+                .iter()
+                .any(|script| script.trim() == source.script.trim())
+            {
+                scripts.push(source.script.clone());
+            }
+        }
         scripts
     }
 
@@ -477,11 +484,18 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_mode_includes_imported_sources_with_internal_music() {
+    fn aggregate_mode_skips_duplicate_scripts_and_keeps_distinct_imports() {
         let mut store = SourceStore::new();
         store
-            .import("测试音源".to_owned(), built_in_script().to_owned())
+            .import("测试音源".to_owned(), format!(" {}\n", built_in_script()))
             .expect("内置脚本应当能通过校验");
+        assert_eq!(store.scripts().len(), 3);
+        store
+            .import(
+                "其他音源".to_owned(),
+                format!("{}\n// custom", built_in_script()),
+            )
+            .unwrap();
 
         let (scripts, aggregate) = store.playback_sources(true);
         assert!(aggregate);
