@@ -65,6 +65,7 @@ enum Command {
         /// 解析整曲地址用的音源脚本快照。
         scripts: Arc<[String]>,
         aggregate_sources: bool,
+        song_source_fallback: bool,
     },
     Pause,
     Resume,
@@ -124,11 +125,16 @@ impl Playback {
         use_proxy: bool,
         scripts: Arc<[String]>,
         aggregate_sources: bool,
+        song_source_fallback: bool,
     ) -> Result<u64, String> {
-        if track.source != TrackSource::Local && source::source_key(track.source).is_none() {
+        if !song_source_fallback
+            && track.source != TrackSource::Local
+            && source::source_key(track.source).is_none()
+        {
             return Err("该歌曲暂不支持整曲解析".to_owned());
         }
-        if track.source != TrackSource::Local
+        if !song_source_fallback
+            && track.source != TrackSource::Local
             && track.source_id.is_none()
             && legacy_kugou_song_id(&track).is_none()
         {
@@ -156,6 +162,7 @@ impl Playback {
             use_proxy,
             scripts,
             aggregate_sources,
+            song_source_fallback,
         })?;
         self.request_id = request_id;
         Ok(request_id)
@@ -261,6 +268,7 @@ fn handle(command: Command, player: &mut Option<AudioPlayer>, shared: &Arc<Mutex
             use_proxy,
             scripts,
             aggregate_sources,
+            song_source_fallback,
         } => {
             if !is_current_request(shared, request_id) {
                 return;
@@ -274,6 +282,7 @@ fn handle(command: Command, player: &mut Option<AudioPlayer>, shared: &Arc<Mutex
                 use_proxy,
                 scripts,
                 aggregate_sources,
+                song_source_fallback,
                 request_id,
                 player,
                 shared,
@@ -340,6 +349,7 @@ fn start(
     use_proxy: bool,
     scripts: Arc<[String]>,
     aggregate_sources: bool,
+    song_source_fallback: bool,
     request_id: u64,
     player: &mut Option<AudioPlayer>,
     shared: &Arc<Mutex<Shared>>,
@@ -398,29 +408,26 @@ fn start(
         return;
     }
 
-    let recovered_track = recover_legacy_kugou_track(track, use_proxy);
+    let recovered_track = recover_legacy_kugou_track(track.clone(), use_proxy);
     if !is_current_request(shared, request_id) {
         return;
     }
     let track = match recovered_track {
         Ok(track) => track,
+        Err(_) if song_source_fallback => track,
         Err(error) => {
             fail(shared, request_id, &error);
             return;
         }
     };
-    let Some(source_key) = source::source_key(track.source) else {
-        fail(shared, request_id, "该歌曲暂不支持整曲解析");
-        return;
-    };
-    let Some(song_id) = track.source_id.clone() else {
-        fail(shared, request_id, "搜索结果缺少平台歌曲 ID");
-        return;
-    };
+    let original = source::source_key(track.source)
+        .zip(track.source_id.as_deref())
+        .filter(|(_, id)| !id.trim().is_empty() && legacy_kugou_song_id(&track).is_none());
+    let aggregate_original = aggregate_sources && original.is_some();
     let mut attempted_urls = Vec::new();
-    let playback_error = if aggregate_sources {
+    let playback_error = if aggregate_original {
         "所有音源都无法解析这首歌".to_owned()
-    } else {
+    } else if let Some((source_key, song_id)) = original {
         let Some(script) = scripts.first() else {
             fail(shared, request_id, "没有可用的音源脚本");
             return;
@@ -429,7 +436,7 @@ fn start(
         match source::resolve_url(
             script,
             source_key,
-            &song_id,
+            song_id,
             source::QUALITIES[quality_index.min(source::QUALITIES.len() - 1)],
             use_proxy,
         ) {
@@ -470,6 +477,8 @@ fn start(
             }
             Err(error) => error,
         }
+    } else {
+        "原平台缺少可用的歌曲标识".to_owned()
     };
     if !is_current_request(shared, request_id) {
         return;
@@ -483,7 +492,8 @@ fn start(
         request_id,
         player,
         attempted_urls,
-        aggregate_sources,
+        aggregate_original,
+        song_source_fallback,
     ) {
         Ok(Some(recovered_track)) => {
             if !is_current_request(shared, request_id) {
@@ -498,11 +508,12 @@ fn start(
             };
             finish_start(recovered_track, active, shared, request_id);
         }
-        Ok(None) => fail(
+        Ok(None) if song_source_fallback => fail(
             shared,
             request_id,
-            &format!("{playback_error}；跨平台搜索也未找到可播放版本"),
+            &format!("{playback_error}；歌曲换源未找到可播放版本"),
         ),
+        Ok(None) => fail(shared, request_id, &playback_error),
         Err(ResolveFailure::Cancelled) => {}
         Err(ResolveFailure::Message(error)) => fail(shared, request_id, &error),
     }
@@ -1023,6 +1034,7 @@ fn resolve_with_fallback(
     player: &mut Option<AudioPlayer>,
     attempted_urls: Vec<String>,
     aggregate: bool,
+    song_source_fallback: bool,
 ) -> Result<Option<Track>, ResolveFailure> {
     if scripts.is_empty() {
         return Err(ResolveFailure::Message("没有可用的音源脚本".to_owned()));
@@ -1042,7 +1054,7 @@ fn resolve_with_fallback(
     }
     // 原平台先行。遇到慢脚本时让匹配曲目参与竞速，原平台仍可胜出。
     let start = std::time::Instant::now();
-    let mut search_tx = Some(tx);
+    let mut search_tx = song_source_fallback.then_some(tx);
     let mut last_error = None;
     loop {
         if !is_current_request(shared, request_id) {
@@ -1080,9 +1092,10 @@ fn resolve_with_fallback(
     }
 
     match last_error {
-        Some(error) => Err(ResolveFailure::Message(format!(
+        Some(error) if song_source_fallback => Err(ResolveFailure::Message(format!(
             "原平台与备用平台均无法播放：{error}"
         ))),
+        Some(error) => Err(ResolveFailure::Message(error)),
         None => Ok(None),
     }
 }

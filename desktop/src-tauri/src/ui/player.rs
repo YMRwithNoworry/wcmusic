@@ -80,6 +80,7 @@ impl Player {
                 settings.use_network_proxy,
                 scripts.into(),
                 aggregate_sources,
+                settings.song_source_fallback,
             )
         });
         crate::diagnostics::record(&format!(

@@ -9,15 +9,18 @@ use wcmusic_core::{
     validate_source_script,
 };
 
-/// 默认内置音源。它与下面两个脚本一起组成“内部音乐”。
+/// 默认脚本也包含在“内部音乐”的聚合列表中。
 pub fn built_in_script() -> &'static str {
-    include_str!("../../../assets/sources/v261219/优质/三音源融合V9.9.9.js")
+    BUNDLED_SOURCES[0]
 }
 
-/// 另外两个随程序打包的音源；三者共同组成“内部音乐”。
-const BUNDLED_SOURCES: [&str; 2] = [
-    include_str!("../../../assets/sources/v261219/优质/星海音乐源 v3.2.23.js"),
-    include_str!("../../../assets/sources/v261219/优质/独家音源-v9.js"),
+const BUNDLED_SOURCES: [&str; 6] = [
+    include_str!("../../../assets/sources/v261228/优质/fish_music 1.10.07.js"),
+    include_str!("../../../assets/sources/v261228/优质/HelloWorld音源(中秋快乐).js"),
+    include_str!("../../../assets/sources/v261228/优质/安妮独家音源 v7.01 洛雪兼容版.js"),
+    include_str!("../../../assets/sources/v261228/优质/独家音源-v9.js"),
+    include_str!("../../../assets/sources/v261228/优质/裤佬SVIP音源(二改整合版) v3.1.0.js"),
+    include_str!("../../../assets/sources/v261228/优质/宇宙音源 v1.0.3.js"),
 ];
 
 /// 平台代号：只有这四个平台能解析整曲地址。
@@ -233,7 +236,7 @@ impl SourceStore {
 
     /// 根据当前选择生成播放脚本快照及是否并发聚合。
     ///
-    /// 选择“内部音乐”时只聚合随软件打包的三个脚本。全局聚合开关会额外纳入导入音源。
+    /// 选择“内部音乐”时只聚合随软件打包的脚本。全局聚合开关会额外纳入导入音源。
     pub fn playback_sources(&self, aggregate_sources: bool) -> (Vec<String>, bool) {
         if aggregate_sources {
             return (self.scripts(), true);
@@ -254,10 +257,10 @@ impl SourceStore {
     }
 
     fn built_in_scripts(&self) -> Vec<String> {
-        let mut scripts = Vec::with_capacity(BUNDLED_SOURCES.len() + 1);
-        scripts.push(built_in_script().to_owned());
-        scripts.extend(BUNDLED_SOURCES.iter().map(|script| (*script).to_owned()));
-        scripts
+        BUNDLED_SOURCES
+            .iter()
+            .map(|script| (*script).to_owned())
+            .collect()
     }
 
     /// 列表：一个合并的内置音源和用户导入音源。
@@ -437,7 +440,7 @@ mod tests {
         let store = SourceStore::new();
         let (scripts, aggregate) = store.playback_sources(false);
         assert!(aggregate);
-        assert_eq!(scripts.len(), BUNDLED_SOURCES.len() + 1);
+        assert_eq!(scripts.len(), BUNDLED_SOURCES.len());
         assert_eq!(scripts[0], built_in_script());
         let list = store.list();
         assert_eq!(list.len(), 1);
@@ -452,10 +455,10 @@ mod tests {
         let (scripts, aggregate) = store.playback_sources(false);
         let list = store.list();
 
-        assert_eq!(BUNDLED_SOURCES.len(), 2);
+        assert_eq!(BUNDLED_SOURCES.len(), 6);
         assert_eq!(list.len(), 1);
         assert!(aggregate);
-        assert_eq!(scripts.len(), 3);
+        assert_eq!(scripts.len(), BUNDLED_SOURCES.len());
 
         for (index, script) in scripts.iter().enumerate() {
             assert!(!script.is_empty(), "bundled script should be embedded");
@@ -475,7 +478,7 @@ mod tests {
         store.select(SourceId::Default).expect("选择内部音乐");
         let (scripts, aggregate) = store.playback_sources(false);
         assert!(aggregate);
-        assert_eq!(scripts.len(), 3);
+        assert_eq!(scripts.len(), BUNDLED_SOURCES.len());
 
         store.select(imported.id).expect("选择导入音源");
         let (scripts, aggregate) = store.playback_sources(false);
@@ -489,7 +492,7 @@ mod tests {
         store
             .import("测试音源".to_owned(), format!(" {}\n", built_in_script()))
             .expect("内置脚本应当能通过校验");
-        assert_eq!(store.scripts().len(), 3);
+        assert_eq!(store.scripts().len(), BUNDLED_SOURCES.len());
         store
             .import(
                 "其他音源".to_owned(),
@@ -499,7 +502,7 @@ mod tests {
 
         let (scripts, aggregate) = store.playback_sources(true);
         assert!(aggregate);
-        assert_eq!(scripts.len(), 4);
+        assert_eq!(scripts.len(), BUNDLED_SOURCES.len() + 1);
     }
 
     #[test]
@@ -595,7 +598,7 @@ mod tests {
 
         let (playback_scripts, aggregate) = loaded.playback_sources(false);
         assert!(aggregate);
-        assert_eq!(playback_scripts.len(), BUNDLED_SOURCES.len() + 1);
+        assert_eq!(playback_scripts.len(), BUNDLED_SOURCES.len());
 
         std::fs::remove_dir_all(directory).expect("清理测试目录");
     }

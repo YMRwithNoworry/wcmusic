@@ -109,6 +109,7 @@ class PlayerViewModel extends ChangeNotifier {
   LyricsOverlayStyle lyricsStyle = const LyricsOverlayStyle();
   PlaybackMode playbackMode = PlaybackMode.listLoop;
   PlaybackQuality playbackQuality = PlaybackQuality.high;
+  bool songSourceFallback = true;
   bool isDownloading = false;
   double? downloadProgress;
   List<LyricLine> lyrics = const [];
@@ -224,6 +225,7 @@ class PlayerViewModel extends ChangeNotifier {
       sources = await sourceRepository.loadSources();
       selectedSourceId = await sourceRepository.loadSelectedSourceId();
       await _loadSpatialAudioSetting();
+      songSourceFallback = await audioEffectSettingsStore.loadSongSourceFallback();
       unawaited(refreshPlatformPlaylists());
       unawaited(refreshRecentTracks());
       unawaited(_upgradeEmptyPlatformFavorites());
@@ -588,95 +590,113 @@ class PlayerViewModel extends ChangeNotifier {
     unawaited(_loadLyrics(track));
     unawaited(playerService.stop());
 
-    var playbackTrack = track;
     if (track.source != TrackSource.local && sources.isNotEmpty) {
-      try {
-        final selected = selectedSource;
-        final sourceKeys = _activeSourceKeys;
-        if (!sourceKeys.contains(playbackTrack.source.name)) {
-          if (selected != null) {
-            throw StateError(
-              '所选音源 ${selected.name} 不支持 ${playbackTrack.source.name} 平台',
-            );
-          }
-          final matched = await onlineSearchService.matchTrackToSources(
-            track,
-            sourceKeys,
-          );
-          if (matched != null) playbackTrack = matched;
+      final keys = _activeSourceKeys;
+      if (keys.contains(track.source.name)) {
+        if (await _resolveAndPlay(track, generation)) return;
+      } else if (selectedSource != null) {
+        message = '所选音源不支持 ${track.source.name} 平台，请更换音源';
+      }
+
+      for (final platform in songPlatforms.entries) {
+        if (generation != _playGeneration) return;
+        if (!songSourceFallback) break;
+        if (platform.key == track.source.name || !keys.contains(platform.key)) {
+          continue;
         }
-        if (sourceKeys.contains(playbackTrack.source.name)) {
-          message = '正在通过洛雪音源解析整曲...';
-          notifyListeners();
-          final url = await _withPlaybackTimeout(
-            sourceRepository.resolveUrl(
-              playbackTrack,
-              quality: playbackQuality.sourceValue,
-              background: true,
-            ),
+        final previousError = message;
+        message = '歌曲换源：正在搜索${platform.value.label}…';
+        notifyListeners();
+        Track? match;
+        try {
+          match = await _withPlaybackTimeout(
+            onlineSearchService.matchTrackToSources(track, {platform.key}),
             _sourceResolveTimeout,
           );
-          if (generation != _playGeneration) return;
-          playbackTrack = track.copyWith(
-            uri: url,
-            source: playbackTrack.source,
-            sourceId: playbackTrack.sourceId,
-            quality: '洛雪音源 · ${playbackQuality.label}',
-          );
-          current = playbackTrack;
-          message = null;
+        } on Object catch (error) {
+          DiagnosticLog.failure('歌曲换源搜索', error);
         }
-      } on Object catch (error) {
         if (generation != _playGeneration) return;
-        DiagnosticLog.failure('音源解析', error);
-        message = error.toString().contains('不支持')
-            ? '所选音源不支持 ${playbackTrack.source.name} 平台，请更换音源'
-            : (track.uri.isEmpty ? '整曲解析失败，该歌曲暂无播放地址' : '整曲解析失败，已回退平台试听');
-        playbackTrack = track;
-        current = track;
+        message = previousError;
+        if (!songSourceFallback) break;
+        if (match == null || match.source.name != platform.key) continue;
+        if (await _resolveAndPlay(match, generation)) return;
       }
     }
 
-    if (playbackTrack.uri.isEmpty) {
-      playbackPhase = PlaybackPhase.idle;
-      message ??= playbackTrack.source == TrackSource.local
-          ? '本地歌曲文件不可用'
-          : '该歌曲暂无可用的播放地址';
-    } else {
-      var finalTrack = playbackTrack;
-      if (_isNetworkUri(finalTrack.uri)) {
+    if (generation != _playGeneration) return;
+    if (track.uri.isNotEmpty && await _tryPlay(track, generation)) return;
+    if (generation != _playGeneration) return;
+    playbackPhase = PlaybackPhase.idle;
+    isPlaying = false;
+    message ??= track.source == TrackSource.local
+        ? '本地歌曲文件不可用'
+        : '该歌曲暂无可用的播放地址';
+    notifyListeners();
+  }
+
+  Future<bool> _resolveAndPlay(Track track, int generation) async {
+    message = '正在通过洛雪音源解析整曲...';
+    notifyListeners();
+    try {
+      final url = await _withPlaybackTimeout(
+        sourceRepository.resolveUrl(
+          track,
+          quality: playbackQuality.sourceValue,
+          background: true,
+        ),
+        _sourceResolveTimeout,
+      );
+      if (generation != _playGeneration) return false;
+      if (url.trim().isEmpty) throw StateError('音源未返回播放地址');
+      return _tryPlay(
+        track.copyWith(
+          uri: url,
+          quality: '洛雪音源 · ${playbackQuality.label}',
+        ),
+        generation,
+      );
+    } on Object catch (error) {
+      if (generation != _playGeneration) return false;
+      DiagnosticLog.failure('音源解析', error);
+      message = '整曲解析失败，该歌曲暂无播放地址';
+      return false;
+    }
+  }
+
+  Future<bool> _tryPlay(Track track, int generation) async {
+    var finalTrack = track;
+    try {
+      if (_isNetworkUri(track.uri)) {
         message = '正在下载整曲，请稍候...';
         notifyListeners();
-        final cachePath = await _cachePathIfReady(
-          finalTrack,
-          generation: generation,
-        );
-        if (generation != _playGeneration) return;
+        final cachePath = await _cachePathIfReady(track, generation: generation);
+        if (generation != _playGeneration) return false;
         if (cachePath != null) {
-          finalTrack = finalTrack.copyWith(uri: cachePath);
+          finalTrack = track.copyWith(uri: cachePath);
         } else {
           message = '音源响应较慢，已切换为直接播放';
           notifyListeners();
         }
       }
-      try {
-        if (generation != _playGeneration) return;
-        await playerService.play(finalTrack);
-        if (generation != _playGeneration) return;
-        DiagnosticLog.record('播放器已接受播放请求');
-        playbackPhase = PlaybackPhase.ready;
-        isPlaying = true;
-        current = finalTrack;
-        message = null;
-      } on Object catch (error) {
-        if (generation != _playGeneration) return;
-        DiagnosticLog.failure('播放', error);
-        playbackPhase = PlaybackPhase.idle;
-        message = '播放失败：$error';
-        isPlaying = false;
-      }
+      if (generation != _playGeneration) return false;
+      await playerService.play(finalTrack);
+      if (generation != _playGeneration) return false;
+      DiagnosticLog.record('播放器已接受播放请求');
+      playbackPhase = PlaybackPhase.ready;
+      isPlaying = true;
+      final switched = current?.source != finalTrack.source;
+      current = finalTrack;
+      if (switched) unawaited(_loadLyrics(finalTrack));
+      message = null;
+      notifyListeners();
+      return true;
+    } on Object catch (error) {
+      if (generation != _playGeneration) return false;
+      DiagnosticLog.failure('播放', error);
+      message = '播放失败：$error';
+      return false;
     }
-    notifyListeners();
   }
 
   bool _isNetworkUri(String uri) {
@@ -934,6 +954,17 @@ class PlayerViewModel extends ChangeNotifier {
     volume = next;
     notifyListeners();
     await playerService.setVolume(next);
+  }
+
+  Future<void> setSongSourceFallback(bool enabled) async {
+    songSourceFallback = enabled;
+    notifyListeners();
+    try {
+      await audioEffectSettingsStore.saveSongSourceFallback(enabled);
+    } on Object catch (error) {
+      message = '歌曲换源设置保存失败：$error';
+      notifyListeners();
+    }
   }
 
   Future<void> setSpatialAudioEnabled(bool enabled) async {

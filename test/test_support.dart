@@ -112,6 +112,16 @@ class FakePlayerService implements AudioPlayerService {
 }
 
 class FakeAudioEffectSettingsStore implements AudioEffectSettingsStore {
+  bool songSourceFallback = true;
+
+  @override
+  Future<bool> loadSongSourceFallback() async => songSourceFallback;
+
+  @override
+  Future<void> saveSongSourceFallback(bool enabled) async {
+    songSourceFallback = enabled;
+  }
+
   bool spatialAudioEnabled = false;
 
   @override

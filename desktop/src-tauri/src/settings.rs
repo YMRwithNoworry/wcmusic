@@ -208,6 +208,7 @@ pub struct AppSettings {
     pub volume_before_mute: f32,
     /// 播放时并发尝试所有音源，选择最高音质的首个可用结果。
     pub aggregate_sources: bool,
+    pub song_source_fallback: bool,
     pub dark_theme: bool,
     pub spatial_audio_enabled: bool,
     pub spatial_audio_strength: u32,
@@ -244,6 +245,7 @@ impl Default for AppSettings {
             volume: 1.0,
             volume_before_mute: 1.0,
             aggregate_sources: false,
+            song_source_fallback: true,
             dark_theme: false,
             spatial_audio_enabled: false,
             spatial_audio_strength: 100,
@@ -744,6 +746,7 @@ mod tests {
             volume: 0.58,
             volume_before_mute: 0.58,
             aggregate_sources: true,
+            song_source_fallback: false,
             dark_theme: true,
             lyrics_enabled: true,
             use_network_proxy: true,
@@ -784,6 +787,7 @@ mod tests {
         let settings: AppSettings = serde_json::from_str(r#"{"dark_theme":true}"#).unwrap();
         assert!(settings.dark_theme);
         assert!(!settings.aggregate_sources);
+        assert!(settings.song_source_fallback);
         assert!(!settings.spatial_audio_enabled);
         assert_eq!(settings.spatial_audio_strength, 100);
     }

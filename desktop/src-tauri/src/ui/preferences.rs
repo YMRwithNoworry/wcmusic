@@ -409,6 +409,18 @@ impl Desktop {
                     cx,
                 ),
                 setting_row(
+                    "歌曲换源",
+                    Some("原平台无法播放或响应过慢时，尝试其他平台的同名歌曲"),
+                    Switch::new("song-source-fallback", settings.song_source_fallback)
+                        .name("歌曲换源")
+                        .on_change(setting_switch_listener(cx, |this, enabled, _, cx| {
+                            this.settings.song_source_fallback = enabled;
+                            this.save(cx);
+                            cx.notify();
+                        })),
+                    cx,
+                ),
+                setting_row(
                     "空间音频",
                     Some("双耳空间化：拓宽、串扰、早期反射与房间混响"),
                     Switch::new("spatial-audio", settings.spatial_audio_enabled)

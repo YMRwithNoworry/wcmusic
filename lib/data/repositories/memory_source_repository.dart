@@ -134,11 +134,13 @@ class MemorySourceRepository implements SourceRepository {
         quality: quality,
       );
     }
+    final seen = <String>{};
     final candidates = _sources
         .where(
           (source) =>
               source.sourceKeys.contains(sourceKey) &&
-              _supportsQuality(source, sourceKey, quality),
+              _supportsQuality(source, sourceKey, quality) &&
+              seen.add(source.rawScript.trim()),
         )
         .toList(growable: false);
     if (candidates.isEmpty) throw StateError('没有支持 $sourceKey 的已启用音源');
@@ -207,19 +209,34 @@ class MemorySourceRepository implements SourceRepository {
     final storage = _storage;
     final stored = await storage?.read() ?? const [];
     _selectedSourceId = await storage?.readSelectedSourceId();
+    // 旧版本把内置脚本也写进了用户音源库，升级时只恢复用户导入的脚本。
+    final imported = stored
+        .where(
+          (item) =>
+              item['isBuiltIn'] != true &&
+              !item['id'].toString().startsWith(builtInSourceIdPrefix),
+        )
+        .toList();
     _sources
       ..clear()
-      ..addAll(stored.map(_decode));
+      ..addAll(imported.map(_decode));
     await _updateBuiltInSources(replace: false);
+    if (imported.length != stored.length) {
+      await _persist();
+    }
     _loaded = true;
   }
 
   Future<void> _updateBuiltInSources({required bool replace}) async {
     final updates = <SourceScript>[];
-    for (final entry in builtInScripts.entries.toList()) {
+    final entries = builtInScripts.entries.toList();
+    final results = await Future.wait(
+      entries.map((entry) => _nativeCore.validateSourceAsync(entry.value)),
+    );
+    for (final (index, entry) in entries.indexed) {
       final name = entry.key;
       final script = entry.value;
-      final nativeResult = await _nativeCore.validateSourceAsync(script);
+      final nativeResult = results[index];
       final data = nativeResult != null && nativeResult['ok'] == true
           ? nativeResult['data']
           : null;
@@ -258,10 +275,14 @@ class MemorySourceRepository implements SourceRepository {
       );
     }
     for (final update in updates) {
-      _sources.removeWhere(
-        (source) => source.id == update.id || source.name == update.name,
-      );
+      _sources.removeWhere((source) => source.id == update.id);
       _sources.add(update);
+    }
+    // 冷启动时内置脚本在首帧之后才加载，先保留用户选中的内置音源 ID。
+    if (!replace &&
+        entries.isEmpty &&
+        (_selectedSourceId?.startsWith(builtInSourceIdPrefix) ?? false)) {
+      return;
     }
     if (_selectedSourceId != null &&
         !_sources.any((source) => source.id == _selectedSourceId)) {
@@ -271,7 +292,10 @@ class MemorySourceRepository implements SourceRepository {
 
   Future<void> _persist() async {
     await _storage?.write(
-      _sources.map(_encode).toList(growable: false),
+      _sources
+          .where((source) => !source.isBuiltIn)
+          .map(_encode)
+          .toList(growable: false),
       selectedSourceId: _selectedSourceId,
     );
   }

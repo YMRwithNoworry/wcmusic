@@ -113,13 +113,11 @@ class _StartupState extends State<_Startup> {
 
 Future<Map<String, String>> _loadBuiltInSources() async {
   final builtInSources = <String, String>{};
-  for (final asset in [
-    'v261219/优质/三音源融合V9.9.9.js',
-    'v261219/优质/星海音乐源 v3.2.23.js',
-    'v261219/优质/独家音源-v9.js',
-  ]) {
+  final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+  for (final asset in manifest.listAssets()) {
+    if (!asset.startsWith('assets/sources/') || !asset.endsWith('.js')) continue;
     try {
-      final script = await rootBundle.loadString('assets/sources/$asset');
+      final script = await rootBundle.loadString(asset);
       final name = asset.split('/').last.replaceFirst(RegExp(r'\.js$'), '');
       builtInSources[name] = script;
     } on Object catch (error) {

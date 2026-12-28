@@ -626,14 +626,21 @@ send(EVENT_NAMES.inited, {
 
     #[test]
     fn validates_bundled_source_on_mobile() {
-        let script = include_str!(
-            "../../../assets/sources/v261219/优质/三音源融合V9.9.9.js"
-        );
-        let manifest = validate_source_script(script, SourceEnvironment::Mobile).unwrap();
-        assert!(
-            manifest.sources.len() >= 5,
-            "bundled source lost capabilities"
-        );
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/sources/v261228/优质");
+        let mut count = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.extension().is_some_and(|ext| ext == "js") {
+                continue;
+            }
+            let script = std::fs::read_to_string(&path).unwrap();
+            let manifest = validate_source_script(&script, SourceEnvironment::Mobile)
+                .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            assert!(!manifest.sources.is_empty(), "{path:?}");
+            count += 1;
+        }
+        assert_eq!(count, 6);
     }
 
     /// Windows 主线程默认栈空间较小，校验必须能在这种调用环境里存活。

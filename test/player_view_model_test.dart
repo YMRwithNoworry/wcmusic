@@ -836,6 +836,42 @@ void main() {
     },
   );
 
+  test('song fallback retries failed resolution only when enabled', () async {
+    final original = testLibraryTracks.first.copyWith(
+      source: TrackSource.tx,
+      sourceId: '42',
+      uri: '',
+    );
+    final backup = original.copyWith(source: TrackSource.kg, sourceId: 'hash');
+    final settings = FakeAudioEffectSettingsStore();
+    final player = FakePlayerService();
+    final model = PlayerViewModel(
+      musicRepository: MemoryMusicRepository(),
+      sourceRepository: _FailingQqSource(),
+      onlineSearchService: FakeOnlineSearchService(
+        const [],
+        const [],
+        const [],
+        const {},
+        backup,
+      ),
+      playerService: player,
+      audioEffectSettingsStore: settings,
+    );
+    addTearDown(model.dispose);
+    await model.load();
+    expect(model.songSourceFallback, isTrue);
+    await model.setSongSourceFallback(false);
+    expect(settings.songSourceFallback, isFalse);
+    await model.playTrack(original);
+    expect(player.playedTrack, isNull);
+    await model.setSongSourceFallback(true);
+    await model.playTrack(original);
+    expect(player.playedTrack?.source, TrackSource.kg);
+    expect(model.current?.id, original.id);
+    expect(model.current?.sourceId, 'hash');
+  });
+
   test('keeps the selected platform when the chosen source lacks it', () async {
     const kwTrack = Track(
       id: 'kw-42',
@@ -972,6 +1008,20 @@ class _FakeFloatingLyricsService implements FloatingLyricsService {
 
   @override
   Future<void> dispose() async {}
+}
+
+class _FailingQqSource extends _FullTrackSourceRepository {
+  _FailingQqSource() : super(sourceKeys: ['tx', 'kg']);
+
+  @override
+  Future<String> resolveUrl(
+    Track track, {
+    String quality = '320k',
+    bool background = false,
+  }) async {
+    if (track.source == TrackSource.tx) throw StateError('不可播放');
+    return super.resolveUrl(track, quality: quality, background: background);
+  }
 }
 
 class _FullTrackSourceRepository implements SourceRepository {

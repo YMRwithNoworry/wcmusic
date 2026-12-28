@@ -186,24 +186,54 @@ void main() {
     );
   });
 
-  testWidgets('packages the bundled source asset', (tester) async {
-    final script = await tester.runAsync(
-      () => rootBundle.loadString(
-        'assets/sources/v261219/优质/三音源融合V9.9.9.js',
-      ),
+  test('replaces stored built-ins while keeping user imports', () async {
+    final directory = await Directory.systemTemp.createTemp('wcmusic-source-');
+    addTearDown(() => directory.delete(recursive: true));
+    final storage = FileSourceStorage(directoryProvider: () async => directory);
+    final repository = MemorySourceRepository(storage: storage);
+    final imported = await repository.importScript(_script);
+    final stored = await storage.read();
+    const oldId = 'wcmusic-built-in-old';
+    await storage.write([
+      ...stored,
+      {...stored.single, 'id': oldId, 'isBuiltIn': true},
+    ], selectedSourceId: oldId);
+    final scripts = <String, String>{};
+    final upgraded = MemorySourceRepository(
+      storage: storage,
+      nativeCore: _UnavailableNativeCore(),
+      builtInScripts: scripts,
     );
-    if (script == null) throw StateError('无法加载内置音源脚本');
+    expect((await upgraded.loadSources()).single.id, imported.id);
+    scripts[imported.name] = _secondScript;
+    await upgraded.refreshBuiltInSources();
+    expect(await upgraded.loadSelectedSourceId(), isNull);
+    expect(await upgraded.loadSources(), hasLength(2));
+    expect((await storage.read()).single['id'], imported.id);
+  });
+
+  testWidgets('packages only the six current sources', (tester) async {
+    final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+    final assets = manifest.listAssets().where(
+      (path) => path.startsWith('assets/sources/'),
+    );
+    expect(assets, hasLength(6));
+    final scripts = await tester.runAsync(
+      () async => {
+        for (final asset in assets) asset: await rootBundle.loadString(asset),
+      },
+    );
+    if (scripts == null) throw StateError('无法加载内置音源脚本');
     final repository = MemorySourceRepository(
       nativeCore: _UnavailableNativeCore(),
-      builtInScripts: {'屿溪-终章': script},
+      builtInScripts: scripts,
     );
-
-    final source = (await repository.loadSources()).single;
-    expect(script, contains('@version 9.9.9'));
-    expect(source.version, '9.9.9');
-    expect(source.id, 'wcmusic-built-in-屿溪-终章');
-    expect(source.name, '屿溪-终章');
-    expect(source.isBuiltIn, isTrue);
+    final sources = await repository.loadSources();
+    expect(sources, hasLength(6));
+    expect(
+      sources.every((s) => s.isBuiltIn && s.sourceKeys.isNotEmpty),
+      isTrue,
+    );
   });
 
   test(

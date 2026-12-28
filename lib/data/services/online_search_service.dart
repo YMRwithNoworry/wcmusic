@@ -7,6 +7,13 @@ import '../../domain/models/track.dart';
 
 enum OnlineSearchChannel { kuwo, kugou, qqMusic, netease }
 
+const songPlatforms = {
+  'wy': OnlineSearchChannel.netease,
+  'kg': OnlineSearchChannel.kugou,
+  'kw': OnlineSearchChannel.kuwo,
+  'tx': OnlineSearchChannel.qqMusic,
+};
+
 extension OnlineSearchChannelLabel on OnlineSearchChannel {
   String get label => switch (this) {
     OnlineSearchChannel.kuwo => '酷我音乐',
@@ -734,41 +741,51 @@ class MultiSourceOnlineSearchService implements OnlineSearchService {
     Track track,
     Set<String> sourceKeys,
   ) async {
-    if (!sourceKeys.contains('wy')) return null;
-    final matches = await _searchNetease(
-      '${track.title} ${track.artist}',
-      10,
-      1,
-    );
-    final expectedTitle = _normalized(track.title);
-    final expectedArtist = _normalized(track.artist);
-    Track? best;
-    var bestScore = 0;
-    for (final match in matches) {
-      final candidateTitle = _normalized(match.title);
-      final candidateArtist = _normalized(match.artist);
-      var score = 0;
-      if (candidateTitle == expectedTitle) {
-        score += 4;
-      } else if (candidateTitle.contains(expectedTitle) ||
-          expectedTitle.contains(candidateTitle)) {
-        score += 2;
+    final title = _normalized(track.title);
+    if (title.isEmpty) return null;
+    final artists = _artists(track.artist);
+    final singer = track.artist.split('、').first;
+    for (final platform in songPlatforms.entries) {
+      if (!sourceKeys.contains(platform.key)) continue;
+      final matches = await search(
+        '${track.title} $singer',
+        channel: platform.value,
+      );
+      Track? best;
+      for (final match in matches) {
+        if (_normalized(match.title) != title ||
+            match.sourceId == null ||
+            match.sourceId!.isEmpty ||
+            (artists.isNotEmpty && _artists(match.artist) != artists)) {
+          continue;
+        }
+        best ??= match;
+        if (match.album == track.album) {
+          best = match;
+          break;
+        }
       }
-      if (expectedArtist.isNotEmpty &&
-          (candidateArtist.contains(expectedArtist) ||
-              expectedArtist.contains(candidateArtist))) {
-        score += 3;
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        best = track.copyWith(
-          source: TrackSource.wy,
-          sourceId: match.sourceId,
-          quality: '网易云音乐 · 整曲',
+      if (best != null) {
+        return track.copyWith(
+          source: best.source,
+          sourceId: best.sourceId,
+          quality: '${platform.value.label} · 整曲',
         );
       }
     }
-    return bestScore >= 4 ? best : null;
+    return null;
+  }
+
+  String _artists(String value) {
+    final names =
+        value
+            .split(RegExp(r'[、,，/&＆|;；]'))
+            .map(_normalized)
+            .where((name) => name.isNotEmpty)
+            .toSet()
+            .toList()
+          ..sort();
+    return names.join('|');
   }
 
   Track? _parseQqRankingTrack(Map<dynamic, dynamic> value) {

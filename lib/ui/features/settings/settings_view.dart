@@ -81,6 +81,12 @@ class _SettingsViewState extends State<SettingsView> {
               ),
               if (!isAndroid) const LyricsStyleControls(),
               SwitchListTile(
+                value: viewModel.songSourceFallback,
+                onChanged: viewModel.setSongSourceFallback,
+                title: const Text('歌曲换源'),
+                subtitle: const Text('原平台无法播放时，尝试其他平台的同名歌曲'),
+              ),
+              SwitchListTile(
                 value: viewModel.spatialAudioEnabled,
                 onChanged: viewModel.setSpatialAudioEnabled,
                 title: const Text('空间音效'),
