@@ -27,6 +27,7 @@ use crate::{VERSION, online, playback};
 
 mod controls;
 mod fluid;
+mod immersive;
 mod network_library;
 mod overlay;
 mod platform;
@@ -43,9 +44,6 @@ use preferences::Preferences;
 
 pub(crate) use theme::apply_brand_theme;
 
-const NOW_PLAYING_LYRIC_ROW_HEIGHT: f32 = 78.0;
-const NOW_PLAYING_LYRIC_TOP_PADDING: f32 = 280.0;
-const LYRIC_RELOCK_ALIGNMENT_TOLERANCE: f32 = 0.2;
 const MOUSE_WHEEL_SCROLL_DURATION: Duration = Duration::from_millis(150);
 const TRACK_INDEX_COLUMN_WIDTH: f32 = 28.0;
 const TRACK_ALBUM_COLUMN_WIDTH: f32 = 160.0;
@@ -144,6 +142,7 @@ pub(super) struct Desktop {
     preferences: Preferences,
     page: Page,
     previous_page: Option<PageSnapshot>,
+    stage: Entity<immersive::Stage>,
     fluid: Entity<fluid::Fluid>,
     dav: network_library::Library,
     search_input: Entity<TextInput>,
@@ -190,6 +189,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Self {
         let owner = cx.weak_entity();
+        let stage = cx.new(|_| immersive::Stage::new(owner.clone()));
         let fluid = cx.new(|_| fluid::Fluid::new(owner));
         let search_input =
             cx.new(|cx| TextInput::new(window, cx).placeholder("搜索歌曲、歌手或专辑"));
@@ -284,6 +284,7 @@ impl Desktop {
             preferences,
             page: Page::Home,
             previous_page: None,
+            stage,
             fluid,
             dav: network_library::Library::new(window, cx),
             search_input,
@@ -433,31 +434,7 @@ impl Desktop {
                     return;
                 }
 
-                let should_follow = {
-                    let player = this.player.read(cx);
-                    let elapsed_ms = if player.snapshot.playing {
-                        Instant::now()
-                            .saturating_duration_since(this.playback_sampled_at)
-                            .as_millis()
-                            .min(400) as u64
-                    } else {
-                        0
-                    };
-                    let position_ms = player.snapshot.position_ms.saturating_add(elapsed_ms);
-                    let active_line_index = current_lyric_index(
-                        &player.lines,
-                        position_ms,
-                        this.settings.lyrics.offset_ms,
-                    );
-                    let scroll_top = (-this.now_playing_lyrics_scroll.offset().y.as_f32()).max(0.0);
-                    this.settings.lyric_motion
-                        || should_follow_lyrics(scroll_top, active_line_index, player.lines.len())
-                };
-
-                if this.now_playing_lyrics_following != should_follow {
-                    this.now_playing_lyrics_following = should_follow;
-                    cx.notify();
-                }
+                this.set_lyrics_following(true, cx);
             });
         }));
     }
@@ -543,8 +520,6 @@ impl Desktop {
             }
 
             if region == MouseScrollRegion::Lyrics {
-                // Drive lyric scrolling through GPUI's keyed spring element. It
-                // keeps ScrollHandle mutations in the layout animation path.
                 self.now_playing_lyrics_scroll_target_y = Some(target_y);
                 self.handle_lyrics_scroll(cx);
                 cx.notify();
@@ -699,9 +674,13 @@ impl Desktop {
     }
 
     fn sync_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_overlay(cx);
+    }
+
+    fn refresh_overlay(&mut self, cx: &mut Context<Self>) {
         self.overlay_revision = self.overlay_revision.wrapping_add(1);
         let revision = self.overlay_revision;
-        if !self.settings.lyrics_enabled {
+        if !self.settings.lyrics_enabled || self.page == Page::NowPlaying {
             self.overlay_pending = false;
             if let Some(overlay) = self.overlay.take() {
                 cx.defer(move |cx| overlay.close(cx));
@@ -1102,7 +1081,19 @@ impl Desktop {
         };
         self.invalidate_request();
         self.preferences.cancel_slider_drag();
+        let changing_stage = self.page == Page::NowPlaying || page == Page::NowPlaying;
         self.page = page;
+        if changing_stage {
+            self.set_lyrics_following(true, cx);
+            self.refresh_overlay(cx);
+            if page == Page::NowPlaying {
+                let main = self.main_window;
+                let focus = self.focus.clone();
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, window, cx| window.focus(&focus, cx));
+                });
+            }
+        }
         self.status = None;
         self.selected_playlist = None;
         self.playlist_tracks.clear();
@@ -1140,7 +1131,10 @@ impl Desktop {
             return;
         };
 
+        self.cancel_mouse_scroll_animations();
+        self.set_lyrics_following(true, cx);
         self.page = previous_page.page;
+        self.refresh_overlay(cx);
         self.selected_playlist = previous_page.selected_playlist;
         self.playlist_tracks = previous_page.playlist_tracks;
         self.selected_ranking = previous_page.selected_ranking;
@@ -2386,411 +2380,6 @@ impl Desktop {
             )
     }
 
-    fn render_now_playing(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let player = self.player.read(cx);
-        let snapshot = &player.snapshot;
-        if snapshot.playing
-            && window.is_window_active()
-            && self.settings.lyric_motion
-            && self.settings.lyrics.karaoke
-            && !player.lines.is_empty()
-            && !cx.reduce_motion()
-        {
-            window.request_animation_frame();
-        }
-        let current = snapshot.current.as_ref();
-        let elapsed_ms = if snapshot.playing {
-            Instant::now()
-                .saturating_duration_since(self.playback_sampled_at)
-                .as_millis()
-                .min(400) as u64
-        } else {
-            0
-        };
-        let position_ms = crate::lyrics::extrapolate_position_ms(
-            snapshot.position_ms,
-            snapshot.playing,
-            elapsed_ms,
-        );
-        let position_ms = self.seek_preview.map_or(position_ms, |percent| {
-            (percent * current.map_or(0, |t| t.duration_ms) as f64 / 100.) as u64
-        });
-        let lyric_position_ms = crate::lyrics::karaoke_position_ms(
-            position_ms.saturating_add_signed(self.settings.lyrics.offset_ms),
-            self.settings.lyrics.karaoke,
-        );
-        let active_line_index =
-            current_lyric_index(&player.lines, position_ms, self.settings.lyrics.offset_ms);
-        let active_line_progress = active_line_index.map_or(0.0, |index| {
-            let line = &player.lines[index];
-            let next_time_ms = player
-                .lines
-                .get(index + 1)
-                .map(|next_line| next_line.time_ms)
-                .unwrap_or_else(|| current.map_or(line.time_ms, |track| track.duration_ms));
-            if !line.words.is_empty() {
-                return line.progress(lyric_position_ms, next_time_ms);
-            }
-            let duration_ms = next_time_ms.saturating_sub(line.time_ms);
-            if duration_ms == 0 {
-                0.0
-            } else {
-                (lyric_position_ms.saturating_sub(line.time_ms) as f64 / duration_ms as f64)
-                    .clamp(0.0, 1.0) as f32
-            }
-        });
-        let initial_scroll_offset = (-self.now_playing_lyrics_scroll.offset().y.as_f32()).max(0.0);
-        let follow_scroll = self.now_playing_lyrics_following;
-        let manual_scroll_target_y = self.now_playing_lyrics_scroll_target_y;
-        let target_scroll_offset = if follow_scroll {
-            active_line_index.unwrap_or(0) as f32 * NOW_PLAYING_LYRIC_ROW_HEIGHT
-        } else {
-            manual_scroll_target_y.map_or(initial_scroll_offset, |target_y| -target_y)
-        };
-        let lyrics_content = if player.lines.is_empty() {
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().colors.fg_muted)
-                .child("暂无歌词")
-                .into_any_element()
-        } else {
-            let scroll = self.now_playing_lyrics_scroll.clone();
-            let spring_id = current.map_or_else(
-                || "now-playing-lyrics-empty-track".to_owned(),
-                |track| format!("now-playing-lyrics-{:?}-{}", track.source, track.id),
-            );
-            v_flex()
-                .w_full()
-                .on_scroll(cx.listener(|this, _, _, cx| {
-                    this.now_playing_lyrics_scroll_target_y = None;
-                    this.handle_lyrics_scroll(cx);
-                }))
-                .pt(px(NOW_PLAYING_LYRIC_TOP_PADDING))
-                .pb(px(NOW_PLAYING_LYRIC_TOP_PADDING))
-                .children(player.lines.iter().enumerate().map(|(index, line)| {
-                    let active = active_line_index == Some(index);
-                    let time = line.time_ms;
-                    let label: SharedString = line.text.clone().into();
-                    let translation = if self.settings.lyrics.show_translation {
-                        line.translation.clone()
-                    } else {
-                        None
-                    };
-                    let karaoke =
-                        active && self.settings.lyric_motion && self.settings.lyrics.karaoke;
-                    let distance = active_line_index.map_or(1, |i| i.abs_diff(index)).min(5) as f32;
-                    let font_size = if active && self.settings.lyric_motion {
-                        px(24.)
-                    } else {
-                        px(18.)
-                    };
-                    let highlight_color = rgba(crate::lyrics::tint(
-                        self.settings.lyrics.highlight_color,
-                        self.settings.lyrics.highlight_alpha,
-                    ))
-                    .into();
-                    v_flex()
-                        .w_full()
-                        .opacity(if self.settings.lyric_blur && !active {
-                            0.78 - distance * 0.09
-                        } else {
-                            1.
-                        })
-                        .h(px(NOW_PLAYING_LYRIC_ROW_HEIGHT))
-                        .flex_shrink_0()
-                        .justify_center()
-                        .gap_1()
-                        .child({
-                            let mut button = Button::new(format!("lyric-{time}-{index}"))
-                                .ghost()
-                                .large()
-                                .w_full()
-                                .h(px(44.))
-                                .truncate()
-                                .text_center()
-                                .text_size(font_size)
-                                .custom(
-                                    ButtonStyle::new(cx)
-                                        .color(transparent_black())
-                                        .foreground(if active && !karaoke {
-                                            cx.theme().colors.accent
-                                        } else {
-                                            cx.theme().colors.fg
-                                        })
-                                        .hover(transparent_black())
-                                        .active(transparent_black()),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let position =
-                                        time.saturating_add_signed(-this.settings.lyrics.offset_ms);
-                                    this.set_lyrics_following(true, cx);
-                                    this.player
-                                        .update(cx, |player, cx| player.seek(position, cx));
-                                }));
-
-                            if karaoke || (self.settings.lyric_blur && !active) {
-                                button =
-                                    button.aria_label(label.clone()).child(karaoke_lyric_text(
-                                        label,
-                                        if karaoke { active_line_progress } else { 0. },
-                                        if active { 0. } else { distance * 0.35 },
-                                        font_size,
-                                        highlight_color,
-                                        cx.theme().colors.fg,
-                                    ));
-                            } else {
-                                button = button.label(label);
-                            }
-
-                            button
-                        })
-                        .when_some(translation, |this, text| {
-                            this.child(
-                                div()
-                                    .w_full()
-                                    .truncate()
-                                    .text_sm()
-                                    .text_center()
-                                    .text_color(cx.theme().colors.fg_muted)
-                                    .child(text),
-                            )
-                        })
-                }))
-                .with_spring(
-                    spring_id,
-                    SpringAnimation::new(SpringConfig::new(180.0, 28.0, 1.0))
-                        .to(target_scroll_offset)
-                        .from(initial_scroll_offset),
-                    move |view, offset| {
-                        if (offset - target_scroll_offset).abs() > 0.01 {
-                            scroll.set_offset(point(px(0.), px(-offset)));
-                        }
-                        view
-                    },
-                )
-                .into_any_element()
-        };
-
-        let cover = div()
-            .w(px(280.))
-            .h(px(280.))
-            .rounded(px(24.))
-            .overflow_hidden()
-            .bg(cx.theme().colors.bg)
-            .when_some(player.artwork.as_ref(), |view, path| {
-                view.child(
-                    img(path.as_ref().clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-            .when(player.artwork.is_none(), |view| {
-                view.flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(58.))
-                    .text_color(cx.theme().colors.fg_muted)
-                    .child("♫")
-            });
-
-        let song_info = current
-            .map(|track| {
-                v_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_center()
-                            .text_size(px(22.))
-                            .child(track.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_base()
-                            .text_center()
-                            .text_color(cx.theme().colors.fg_muted)
-                            .child(track.artist.clone()),
-                    )
-                    .when(!track.album.is_empty(), |view| {
-                        view.child(
-                            div()
-                                .w_full()
-                                .truncate()
-                                .text_sm()
-                                .text_center()
-                                .text_color(cx.theme().colors.fg_muted)
-                                .child(track.album.clone()),
-                        )
-                    })
-            })
-            .unwrap_or_else(|| v_flex().items_center().child("播放列表为空"));
-
-        v_flex()
-            .flex_1()
-            .w_full()
-            .min_w_0()
-            .min_h_0()
-            .px(px(14.))
-            .pt(px(10.))
-            .pb(px(10.))
-            .gap_3()
-            .child(
-                h_flex().w_full().items_center().child(
-                    Button::new("now-playing-back")
-                        .ghost()
-                        .icon(IconName::ArrowLeft)
-                        .label("返回")
-                        .on_click(cx.listener(|this, _, _, cx| this.return_from_now_playing(cx))),
-                ),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .items_stretch()
-                    .gap_6()
-                    .child(
-                        v_flex()
-                            .w(px(320.))
-                            .h_full()
-                            .flex_shrink_0()
-                            .items_center()
-                            .justify_center()
-                            .gap_5()
-                            .child(cover)
-                            .child(song_info)
-                            .when(snapshot.loading, |this| {
-                                this.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(cx.theme().colors.fg_muted)
-                                        .child("正在解析歌曲并启动播放…"),
-                                )
-                            })
-                            .when_some(snapshot.error.as_ref(), |view, error| {
-                                view.child(
-                                    div()
-                                        .w_full()
-                                        .text_center()
-                                        .text_color(cx.theme().colors.danger)
-                                        .child(error.clone()),
-                                )
-                            }),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .gap_2()
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .px_1()
-                                            .text_sm()
-                                            .text_color(cx.theme().colors.fg_muted)
-                                            .child("歌词"),
-                                    )
-                                    .when(active_line_index.is_some(), |view| {
-                                        view.child(
-                                            Button::new("lyrics-follow-mode")
-                                                .ghost()
-                                                .label(if follow_scroll {
-                                                    "解除锁定"
-                                                } else {
-                                                    "回到当前歌词"
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.set_lyrics_following(
-                                                        !this.now_playing_lyrics_following,
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                    }),
-                            )
-                            .when(player.lyrics_loading, |view| {
-                                view.child(
-                                    div()
-                                        .px_1()
-                                        .text_sm()
-                                        .text_color(cx.theme().colors.fg_muted)
-                                        .child("正在加载歌词…"),
-                                )
-                            })
-                            .when_some(player.lyrics_error.as_ref(), |view, error| {
-                                view.child(
-                                    h_flex()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(cx.theme().colors.fg_muted)
-                                                .child(format!("歌词加载失败：{error}")),
-                                        )
-                                        .child(
-                                            Button::new("retry-lyrics")
-                                                .small()
-                                                .label("重新加载")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    let proxy = this.settings.use_network_proxy;
-                                                    this.player.update(cx, |player, cx| {
-                                                        player.load_lyrics(proxy, cx)
-                                                    });
-                                                })),
-                                        ),
-                                )
-                            })
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .capture_any_mouse_down(cx.listener(
-                                        |this, event: &MouseDownEvent, _, cx| {
-                                            if event.button == MouseButton::Left {
-                                                this.begin_lyrics_scroll_interaction(cx);
-                                            }
-                                        },
-                                    ))
-                                    .on_mouse_up(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.finish_lyrics_scroll_interaction(cx);
-                                        }),
-                                    )
-                                    .on_mouse_up_out(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.finish_lyrics_scroll_interaction(cx);
-                                        }),
-                                    )
-                                    .child(
-                                        ScrollArea::new("now-playing-lyrics-scroll")
-                                            .vertical()
-                                            .track_scroll(&self.now_playing_lyrics_scroll)
-                                            .flex_1()
-                                            .min_w_0()
-                                            .min_h_0()
-                                            .child(lyrics_content),
-                                    ),
-                            ),
-                    ),
-            )
-    }
-
     fn track_rows(
         &self,
         tracks: &[Track],
@@ -3035,7 +2624,7 @@ impl Desktop {
         }
     }
 
-    fn render_player_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_player_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let player = self.player.read(cx);
         let snapshot = &player.snapshot;
         let current = snapshot.current.as_ref();
@@ -3146,6 +2735,240 @@ impl Desktop {
                 }),
             );
 
+        let immersive = self.page == Page::NowPlaying;
+        let muted = if immersive {
+            white().opacity(0.74)
+        } else {
+            cx.theme().colors.fg_muted
+        };
+        let seek = h_flex()
+            .when(!immersive, |v| v.w(px(240.)))
+            .when(immersive, |v| v.w_full())
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(40.))
+                    .text_right()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(format_time(
+                        self.seek_preview
+                            .map_or(position, |v| (v * duration as f64 / 100.) as u64),
+                    )),
+            )
+            .child(
+                div()
+                    .id("seek-gesture")
+                    .flex_1()
+                    .min_w_0()
+                    .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                        if event.button == MouseButton::Left {
+                            this.seek_dragging = true;
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_seek(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_seek(cx)),
+                    )
+                    .child(
+                        Slider::new(
+                            "progress",
+                            self.seek_preview.unwrap_or_else(|| {
+                                if duration == 0 {
+                                    0.0
+                                } else {
+                                    position as f64 * 100.0 / duration as f64
+                                }
+                            }),
+                        )
+                        .label("播放进度")
+                        .range(0.0, 100.0)
+                        .step(1.0)
+                        .disabled(duration == 0)
+                        .on_change({
+                            let owner = cx.weak_entity();
+                            move |value, _, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.now_playing_lyrics_following = true;
+                                    this.seek_preview = Some(value);
+                                    if this.seek_dragging {
+                                        cx.notify();
+                                    } else {
+                                        this.finish_seek(cx);
+                                    }
+                                });
+                            }
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(40.))
+                    .text_sm()
+                    .text_color(muted)
+                    .child(format_time(duration)),
+            );
+        let mut favorite_button = Button::new("player-favorite")
+            .when(immersive, |v| v.custom(immersive::glass(cx)))
+            .ghost()
+            .small()
+            .icon(IconName::Heart)
+            .tooltip(if favorite {
+                "选择收藏文件夹（当前已收藏）"
+            } else {
+                "选择收藏文件夹"
+            })
+            .disabled(current.is_none())
+            .when(favorite, |button| {
+                button.custom(
+                    ButtonStyle::new(cx)
+                        .color(transparent_black())
+                        .foreground(cx.theme().colors.danger)
+                        .hover(cx.theme().colors.selection)
+                        .active(cx.theme().colors.selection),
+                )
+            });
+        if let Some(menu) = favorite_menu {
+            favorite_button = favorite_button.menu(menu);
+        }
+
+        let extra = h_flex()
+            .items_center()
+            .gap_1()
+            .when(immersive, |v| v.gap_3())
+            .flex_shrink_0()
+            .child(favorite_button)
+            .when(!immersive, |row| {
+                row.child(
+                    Button::new("lyrics-window")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Captions)
+                        .tooltip(if self.settings.lyrics.locked {
+                            "桌面歌词（右键解锁拖动）"
+                        } else {
+                            "桌面歌词（右键锁定位置）"
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.set_lyrics_enabled(!this.settings.lyrics_enabled, window, cx);
+                        }))
+                        .on_right_mouse_down(cx.listener(|this, _, window, cx| {
+                            this.toggle_lyrics_lock(window, cx);
+                        })),
+                )
+            })
+            .child(
+                Button::new("volume-controls")
+                    .when(immersive, |v| v.custom(immersive::glass(cx)))
+                    .ghost()
+                    .small()
+                    .icon(volume_icon)
+                    .tooltip("音量与音效")
+                    .menu(audio_menu),
+            )
+            .child(
+                div().w_16().flex_shrink_0().child(
+                    Slider::new("volume", (snapshot.volume * 100.0).round().into())
+                        .label("音量")
+                        .range(0.0, 100.0)
+                        .step(1.0)
+                        .on_change({
+                            let desktop = cx.weak_entity();
+                            move |value, _, cx| {
+                                let _ = desktop.update(cx, |this, cx| {
+                                    this.set_player_volume(value as f32 / 100.0, cx);
+                                });
+                            }
+                        }),
+                ),
+            )
+            .child(
+                Button::new("mode")
+                    .when(immersive, |v| v.custom(immersive::glass(cx)))
+                    .ghost()
+                    .small()
+                    .icon(mode_icon(mode))
+                    .tooltip(format!("播放方式：{}，点击切换", mode.label()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.playback_mode = this.settings.playback_mode.next();
+                        this.save(cx);
+                    })),
+            );
+        let transport = h_flex()
+            .items_center()
+            .when(immersive, |v| v.gap_6())
+            .child(
+                Button::new("previous")
+                    .when(immersive, |v| v.custom(immersive::glass(cx)))
+                    .when(immersive, |v| {
+                        v.size(px(46.)).rounded_full().icon_size(IconSize::Xl)
+                    })
+                    .ghost()
+                    .small()
+                    .icon(IconName::SkipBack)
+                    .tooltip("上一首")
+                    .disabled(current.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.player
+                            .update(cx, |player, cx| player.advance(true, false, cx));
+                    })),
+            )
+            .child(
+                Button::new("toggle-play")
+                    .when(immersive, |v| v.custom(immersive::glass(cx)))
+                    .when(immersive, |v| {
+                        v.size(px(46.)).rounded_full().icon_size(IconSize::Xxl)
+                    })
+                    .ghost()
+                    .large()
+                    .icon(play_icon)
+                    .tooltip(if snapshot.playing { "暂停" } else { "播放" })
+                    .when(!immersive, |v| {
+                        v.custom(
+                            ButtonStyle::new(cx)
+                                .color(transparent_black())
+                                .foreground(cx.theme().colors.accent)
+                                .hover(cx.theme().colors.selection)
+                                .active(cx.theme().colors.selection),
+                        )
+                    })
+                    .disabled(current.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.player.update(cx, |player, cx| player.toggle(cx));
+                    })),
+            )
+            .child(
+                Button::new("next")
+                    .when(immersive, |v| v.custom(immersive::glass(cx)))
+                    .when(immersive, |v| {
+                        v.size(px(46.)).rounded_full().icon_size(IconSize::Xl)
+                    })
+                    .ghost()
+                    .small()
+                    .icon(IconName::SkipForward)
+                    .tooltip("下一首")
+                    .disabled(current.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.player
+                            .update(cx, |player, cx| player.advance(false, false, cx));
+                    })),
+            );
+        if immersive {
+            return v_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .child(seek)
+                .child(transport)
+                .child(extra)
+                .into_any_element();
+        }
         h_flex()
             .w_full()
             .h(px(66.))
@@ -3208,208 +3031,12 @@ impl Desktop {
                     ),
             )
             .child(div().flex_1().min_w_0())
-            .child(
-                h_flex()
-                    .w(px(240.))
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w(px(40.))
-                            .text_right()
-                            .text_sm()
-                            .text_color(cx.theme().colors.fg_muted)
-                            .child(format_time(position)),
-                    )
-                    .child(
-                        div()
-                            .id("seek-gesture")
-                            .flex_1()
-                            .min_w_0()
-                            .capture_any_mouse_down(cx.listener(
-                                |this, event: &MouseDownEvent, _, _| {
-                                    if event.button == MouseButton::Left {
-                                        this.seek_dragging = true;
-                                    }
-                                },
-                            ))
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.finish_seek(cx)),
-                            )
-                            .on_mouse_up_out(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.finish_seek(cx)),
-                            )
-                            .child(
-                                Slider::new(
-                                    "progress",
-                                    self.seek_preview.unwrap_or_else(|| {
-                                        if duration == 0 {
-                                            0.0
-                                        } else {
-                                            position as f64 * 100.0 / duration as f64
-                                        }
-                                    }),
-                                )
-                                .label("播放进度")
-                                .range(0.0, 100.0)
-                                .step(1.0)
-                                .disabled(duration == 0)
-                                .on_change({
-                                    let owner = cx.weak_entity();
-                                    move |value, _, cx| {
-                                        let _ = owner.update(cx, |this, cx| {
-                                            this.now_playing_lyrics_following = true;
-                                            this.seek_preview = Some(value);
-                                            if this.seek_dragging {
-                                                cx.notify();
-                                            } else {
-                                                this.finish_seek(cx);
-                                            }
-                                        });
-                                    }
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(40.))
-                            .text_sm()
-                            .text_color(cx.theme().colors.fg_muted)
-                            .child(format_time(duration)),
-                    ),
-            )
-            .child({
-                let mut favorite_button = Button::new("player-favorite")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Heart)
-                    .tooltip(if favorite {
-                        "选择收藏文件夹（当前已收藏）"
-                    } else {
-                        "选择收藏文件夹"
-                    })
-                    .disabled(current.is_none())
-                    .when(favorite, |button| {
-                        button.custom(
-                            ButtonStyle::new(cx)
-                                .color(transparent_black())
-                                .foreground(cx.theme().colors.danger)
-                                .hover(cx.theme().colors.selection)
-                                .active(cx.theme().colors.selection),
-                        )
-                    });
-                if let Some(menu) = favorite_menu {
-                    favorite_button = favorite_button.menu(menu);
-                }
-
-                h_flex()
-                    .items_center()
-                    .gap_1()
-                    .flex_shrink_0()
-                    .child(favorite_button)
-                    .child(
-                        Button::new("lyrics-window")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Captions)
-                            .tooltip(if self.settings.lyrics.locked {
-                                "桌面歌词（右键解锁拖动）"
-                            } else {
-                                "桌面歌词（右键锁定位置）"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_lyrics_enabled(!this.settings.lyrics_enabled, window, cx);
-                            }))
-                            .on_right_mouse_down(cx.listener(|this, _, window, cx| {
-                                this.toggle_lyrics_lock(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("volume-controls")
-                            .ghost()
-                            .small()
-                            .icon(volume_icon)
-                            .tooltip("音量与音效")
-                            .menu(audio_menu),
-                    )
-                    .child(
-                        div().w_16().flex_shrink_0().child(
-                            Slider::new("volume", (snapshot.volume * 100.0).round().into())
-                                .label("音量")
-                                .range(0.0, 100.0)
-                                .step(1.0)
-                                .on_change({
-                                    let desktop = cx.weak_entity();
-                                    move |value, _, cx| {
-                                        let _ = desktop.update(cx, |this, cx| {
-                                            this.set_player_volume(value as f32 / 100.0, cx);
-                                        });
-                                    }
-                                }),
-                        ),
-                    )
-                    .child(
-                        Button::new("mode")
-                            .ghost()
-                            .small()
-                            .icon(mode_icon(mode))
-                            .tooltip(format!("播放方式：{}，点击切换", mode.label()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings.playback_mode = this.settings.playback_mode.next();
-                                this.save(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("previous")
-                            .ghost()
-                            .small()
-                            .icon(IconName::SkipBack)
-                            .tooltip("上一首")
-                            .disabled(current.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.player
-                                    .update(cx, |player, cx| player.advance(true, false, cx));
-                            })),
-                    )
-                    .child(
-                        Button::new("toggle-play")
-                            .ghost()
-                            .large()
-                            .icon(play_icon)
-                            .tooltip(if snapshot.playing { "暂停" } else { "播放" })
-                            .custom(
-                                ButtonStyle::new(cx)
-                                    .color(transparent_black())
-                                    .foreground(cx.theme().colors.accent)
-                                    .hover(cx.theme().colors.selection)
-                                    .active(cx.theme().colors.selection),
-                            )
-                            .disabled(current.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.player.update(cx, |player, cx| player.toggle(cx));
-                            })),
-                    )
-                    .child(
-                        Button::new("next")
-                            .ghost()
-                            .small()
-                            .icon(IconName::SkipForward)
-                            .tooltip("下一首")
-                            .disabled(current.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.player
-                                    .update(cx, |player, cx| player.advance(false, false, cx));
-                            })),
-                    )
-            })
+            .child(seek)
+            .child(extra.child(transport))
+            .into_any_element()
     }
     fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if matches!(self.page, Page::NowPlaying | Page::Rankings)
-            && self.selected_playlist.is_none()
-        {
+        if self.page == Page::Rankings && self.selected_playlist.is_none() {
             return v_flex()
                 .flex_1()
                 .min_w_0()
@@ -3424,11 +3051,7 @@ impl Desktop {
                             .child(status.clone()),
                     )
                 })
-                .child(if self.page == Page::Rankings {
-                    self.render_rankings(cx).into_any_element()
-                } else {
-                    self.render_now_playing(window, cx).into_any_element()
-                });
+                .child(self.render_rankings(cx));
         }
 
         let (scroll_id, page) = if let Some(playlist) = &self.selected_playlist {
@@ -3491,6 +3114,9 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page == Page::NowPlaying {
+            return self.render_immersive(window, cx).into_any_element();
+        }
         let mut page_buttons = Vec::with_capacity(Page::NAV.len());
         for &(page, label) in &Page::NAV {
             page_buttons.push(self.page_button(page, label, cx).into_any_element());
@@ -3505,10 +3131,6 @@ impl Render for Desktop {
             .bg(cx.theme().colors.bg)
             .text_color(cx.theme().colors.fg)
             .relative()
-            .when(
-                self.page == Page::NowPlaying && self.settings.flow_enabled,
-                |v| v.child(self.fluid.clone()),
-            )
             .child(self.mouse_scroll_controller(cx))
             .child(
                 h_flex()
@@ -3571,6 +3193,7 @@ impl Render for Desktop {
                     .child(self.render_content(window, cx)),
             )
             .child(self.render_player_bar(cx))
+            .into_any_element()
     }
 }
 
@@ -3781,107 +3404,6 @@ fn snapshot_mode(mode: PlaybackMode) -> &'static str {
     mode.label()
 }
 
-fn karaoke_lyric_text(
-    text: SharedString,
-    progress: f32,
-    blur: f32,
-    font_size: Pixels,
-    highlight_color: Hsla,
-    foreground: Hsla,
-) -> impl IntoElement {
-    let font = Font {
-        weight: FontWeight::NORMAL,
-        ..font(theme::FONT)
-    };
-    canvas(
-        |bounds, _, _| bounds,
-        move |bounds, _, window, cx| {
-            let text_len = text.len();
-            if text_len == 0 {
-                return;
-            }
-
-            let make_run = |color: Hsla| TextRun {
-                len: text_len,
-                font: font.clone(),
-                color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let mut foreground = foreground;
-            if blur > 0. {
-                foreground.a *= 0.17;
-            }
-            let foreground_runs = [make_run(foreground)];
-            let foreground_line =
-                window
-                    .text_system()
-                    .shape_line(text.clone(), font_size, &foreground_runs, None);
-            let line_height = font_size * 1.32;
-            let origin = point(
-                bounds.origin.x,
-                bounds.origin.y + (bounds.size.height - line_height) / 2.0,
-            );
-            if blur > 0. {
-                for (dx, dy) in [
-                    (-1., 0.),
-                    (1., 0.),
-                    (0., -1.),
-                    (0., 1.),
-                    (-0.7, -0.7),
-                    (0.7, 0.7),
-                    (-0.7, 0.7),
-                    (0.7, -0.7),
-                ] {
-                    let _ = foreground_line.paint(
-                        origin + point(px(dx * blur), px(dy * blur)),
-                        line_height,
-                        TextAlign::Center,
-                        Some(bounds.size.width),
-                        window,
-                        cx,
-                    );
-                }
-            }
-            let _ = foreground_line.paint(
-                origin,
-                line_height,
-                TextAlign::Center,
-                Some(bounds.size.width),
-                window,
-                cx,
-            );
-
-            let reveal_bounds =
-                karaoke_reveal_bounds(bounds, foreground_line.width(), TextAlign::Center, progress);
-            if reveal_bounds.size.width > px(0.0) {
-                let highlight_runs = [make_run(highlight_color)];
-                let highlight_line =
-                    window
-                        .text_system()
-                        .shape_line(text, font_size, &highlight_runs, None);
-                let _ = window.with_content_mask(
-                    Some(ContentMask {
-                        bounds: reveal_bounds,
-                    }),
-                    |window| {
-                        highlight_line.paint(
-                            origin,
-                            line_height,
-                            TextAlign::Center,
-                            Some(bounds.size.width),
-                            window,
-                            cx,
-                        )
-                    },
-                );
-            }
-        },
-    )
-    .size_full()
-}
-
 fn karaoke_reveal_bounds(
     bounds: Bounds<Pixels>,
     line_width: Pixels,
@@ -3909,33 +3431,6 @@ fn current_lyric_index(lines: &[LyricLine], position_ms: u64, offset_ms: i64) ->
     count.checked_sub(1)
 }
 
-fn should_follow_lyrics(
-    scroll_top: f32,
-    active_line_index: Option<usize>,
-    line_count: usize,
-) -> bool {
-    let Some(active_line_index) = active_line_index else {
-        return false;
-    };
-    let Some(last_line_index) = line_count.checked_sub(1) else {
-        return false;
-    };
-    if active_line_index > last_line_index {
-        return false;
-    }
-
-    let manual_line_position = scroll_top.max(0.0) / NOW_PLAYING_LYRIC_ROW_HEIGHT;
-    let nearest_line_position = manual_line_position.round();
-    if (manual_line_position - nearest_line_position).abs() > LYRIC_RELOCK_ALIGNMENT_TOLERANCE {
-        return false;
-    }
-    let manual_line_index = nearest_line_position as usize;
-    manual_line_index
-        .min(last_line_index)
-        .abs_diff(active_line_index)
-        <= 1
-}
-
 fn mouse_scroll_target(current_target: f32, delta: f32, max_offset: f32) -> f32 {
     let current_target = finite_scroll_value(current_target);
     let delta = finite_scroll_value(delta);
@@ -3957,68 +3452,7 @@ fn finite_scroll_value(value: f32) -> f32 {
 
 #[cfg(test)]
 mod lyrics_follow_tests {
-    use super::{
-        NOW_PLAYING_LYRIC_ROW_HEIGHT, mouse_scroll_offset, mouse_scroll_target,
-        should_follow_lyrics,
-    };
-
-    #[test]
-    fn locks_at_the_playing_line_and_its_neighbors() {
-        let active_line_index = Some(8);
-        for manual_line_index in [7, 8, 9] {
-            assert!(should_follow_lyrics(
-                manual_line_index as f32 * NOW_PLAYING_LYRIC_ROW_HEIGHT,
-                active_line_index,
-                20,
-            ));
-        }
-    }
-
-    #[test]
-    fn stays_unlocked_when_the_manual_line_is_far_from_playback() {
-        assert!(!should_follow_lyrics(
-            6.0 * NOW_PLAYING_LYRIC_ROW_HEIGHT,
-            Some(8),
-            20,
-        ));
-        assert!(!should_follow_lyrics(
-            10.0 * NOW_PLAYING_LYRIC_ROW_HEIGHT,
-            Some(8),
-            20,
-        ));
-    }
-
-    #[test]
-    fn does_not_relock_between_rows_after_a_wheel_step() {
-        let playback_offset = 8.0 * NOW_PLAYING_LYRIC_ROW_HEIGHT;
-        let one_wheel_step = 60.0;
-
-        assert!(!should_follow_lyrics(
-            playback_offset + one_wheel_step,
-            Some(8),
-            20,
-        ));
-    }
-
-    #[test]
-    fn relocks_when_the_current_or_neighbor_line_is_aligned() {
-        let active_line_index = Some(8);
-        for aligned_line_index in [7.0, 8.0, 9.0] {
-            assert!(should_follow_lyrics(
-                aligned_line_index * NOW_PLAYING_LYRIC_ROW_HEIGHT
-                    + 0.15 * NOW_PLAYING_LYRIC_ROW_HEIGHT,
-                active_line_index,
-                20,
-            ));
-        }
-    }
-
-    #[test]
-    fn does_not_lock_without_an_active_lyric() {
-        assert!(!should_follow_lyrics(0.0, None, 20));
-        assert!(!should_follow_lyrics(0.0, Some(0), 0));
-    }
-
+    use super::{mouse_scroll_offset, mouse_scroll_target};
     #[test]
     fn mouse_wheel_scroll_target_stays_within_the_scroll_extent() {
         assert_eq!(mouse_scroll_target(-40.0, -120.0, 200.0), -160.0);

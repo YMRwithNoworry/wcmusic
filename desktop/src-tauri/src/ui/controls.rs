@@ -65,6 +65,7 @@ pub(super) struct Button {
     label: Option<SharedString>,
     aria_label: Option<SharedString>,
     icon: Option<IconName>,
+    icon_size: Option<IconSize>,
     tooltip: Option<SharedString>,
     variant: ButtonVariant,
     custom: Option<ButtonStyle>,
@@ -84,6 +85,7 @@ impl Button {
             label: None,
             aria_label: None,
             icon: None,
+            icon_size: None,
             tooltip: None,
             variant: ButtonVariant::Secondary,
             custom: None,
@@ -102,6 +104,11 @@ impl Button {
 
     pub(super) fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.aria_label = Some(label.into());
+        self
+    }
+
+    pub(super) fn icon_size(mut self, size: IconSize) -> Self {
+        self.icon_size = Some(size);
         self
     }
 
@@ -216,7 +223,7 @@ impl RenderOnce for Button {
         };
         let icon = self.icon.map(|name| {
             Icon::new(name)
-                .size(icon_size)
+                .size(self.icon_size.unwrap_or(icon_size))
                 .color(style.foreground)
                 .into_any_element()
         });

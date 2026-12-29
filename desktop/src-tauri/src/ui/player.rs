@@ -15,7 +15,7 @@ pub(super) struct Player {
     queue: Arc<[Track]>,
     index: usize,
     request_id: u64,
-    lyrics_request_id: u64,
+    pub(super) lyrics_request_id: u64,
     completed: bool,
     last_volume: f32,
     pub(super) snapshot: PlaybackSnapshot,

@@ -1,12 +1,39 @@
 use super::*;
 use image::{Frame, Rgba, RgbaImage};
-type Palette = [[f32; 3]; 4];
-const DEFAULT: Palette = [
-    [86., 103., 193.],
-    [193., 83., 144.],
-    [54., 169., 142.],
-    [75., 52., 136.],
-];
+const SIDE: usize = 16;
+type Palette = [[f32; 3]; SIDE * SIDE];
+
+fn fallback() -> Palette {
+    std::array::from_fn(|i| {
+        let u = (i % SIDE) as f32 / (SIDE - 1) as f32;
+        let v = (i / SIDE) as f32 / (SIDE - 1) as f32;
+        [55. + 145. * u, 63. + 111. * v, 157. + 40. * u - 45. * v]
+    })
+}
+
+// Preserve where colors occur on the cover. Increase chroma before blurring so
+// small, vivid details survive downsampling without showing recognizable edges.
+fn cover_map(image: image::DynamicImage) -> Palette {
+    let mut map = image
+        .resize_exact(
+            SIDE as u32,
+            SIDE as u32,
+            image::imageops::FilterType::Triangle,
+        )
+        .to_rgb8();
+    for pixel in map.pixels_mut() {
+        let [r, g, b] = pixel.0.map(f32::from);
+        let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        pixel.0 = [r, g, b].map(|c| (48. + l * 0.79 + (c - l) * 2.35).clamp(0., 255.) as u8);
+    }
+    let blurred = image::imageops::blur(&map, 1.55);
+    std::array::from_fn(|i| {
+        blurred
+            .get_pixel((i % SIDE) as u32, (i / SIDE) as u32)
+            .0
+            .map(f32::from)
+    })
+}
 
 pub(super) struct Fluid {
     owner: WeakEntity<Desktop>,
@@ -18,21 +45,21 @@ pub(super) struct Fluid {
     phase: f32,
     velocity: f32,
     frame: Option<Arc<RenderImage>>,
-    dark: bool,
+    quality: Option<usize>,
 }
 impl Fluid {
     pub(super) fn new(owner: WeakEntity<Desktop>) -> Self {
         Self {
             owner,
-            palette: DEFAULT,
-            target: DEFAULT,
+            palette: fallback(),
+            target: fallback(),
             cache: HashMap::new(),
             path: None,
             last: Instant::now(),
             phase: 0.,
             velocity: 0.,
             frame: None,
-            dark: false,
+            quality: None,
         }
     }
     fn load(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -41,7 +68,7 @@ impl Fluid {
         }
         self.path = path.clone();
         let Some(path) = path else {
-            self.target = DEFAULT;
+            self.target = fallback();
             return;
         };
         if let Some(colors) = self.cache.get(&path) {
@@ -53,14 +80,9 @@ impl Fluid {
             let colors = cx
                 .background_spawn(async move {
                     let Ok(image) = image::open(file) else {
-                        return DEFAULT;
+                        return fallback();
                     };
-                    let small = image
-                        .resize_exact(2, 2, image::imageops::FilterType::Triangle)
-                        .to_rgb8();
-                    std::array::from_fn(|i| {
-                        small.get_pixel(i as u32 % 2, i as u32 / 2).0.map(f32::from)
-                    })
+                    cover_map(image)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -77,31 +99,37 @@ impl Fluid {
         .detach();
     }
 }
-fn texture(colors: Palette, t: f32, dark: bool, n: u32) -> Arc<RenderImage> {
+fn sample(map: &Palette, u: f32, v: f32) -> [f32; 3] {
+    let coord = |x: f32| {
+        let x = x.clamp(0., 1.) * (SIDE - 1) as f32;
+        let i = (x as usize).min(SIDE - 2);
+        (i, x - i as f32)
+    };
+    let (x, u) = coord(u);
+    let (y, v) = coord(v);
+    let i = x + y * SIDE;
+    std::array::from_fn(|ch| {
+        let mix = |j: usize| map[j][ch] * (1. - u) + map[j + 1][ch] * u;
+        mix(i) * (1. - v) + mix(i + SIDE) * v
+    })
+}
+
+fn texture(colors: &Palette, t: f32, n: u32) -> Arc<RenderImage> {
+    let (sin, cos) = (t * 0.48).sin_cos();
     let data = RgbaImage::from_fn(n, n, |x, y| {
-        let mut u = x as f32 / n as f32;
-        let mut v = y as f32 / n as f32;
-        for k in [1., 2., 3.] {
-            u += 0.22 / k * (t * k + 4.3 * v + k).sin();
-            v += 0.22 / k * (0.86 * t * k + 4.9 * u).cos();
-        }
-        let smooth = |v: f32| {
-            let s = ((v + 0.15) / 1.3).clamp(0., 1.);
-            s * s * (3. - 2. * s)
-        };
-        let (u, v) = (smooth(u), smooth(v));
-        let rgb: [f32; 3] = std::array::from_fn(|i| {
-            (1. - v) * ((1. - u) * colors[0][i] + u * colors[1][i])
-                + v * ((1. - u) * colors[2][i] + u * colors[3][i])
-        });
-        let lum = (rgb[0] * 0.21 + rgb[1] * 0.72 + rgb[2] * 0.07) / 255.;
-        let [r, g, b] = rgb.map(|c| {
-            if dark {
-                (c * (0.64 - 0.4 * lum)) as u8
-            } else {
-                (255. - (255. - c) * (0.21 + lum * 0.19)) as u8
-            }
-        });
+        let x = x as f32 / (n - 1) as f32 - 0.5;
+        let y = y as f32 / (n - 1) as f32 - 0.5;
+        let u = x + 0.19 * (y * 5.4 + t).sin() + 0.09 * (x * 6.2 - t * 1.3).cos();
+        let v = y + 0.18 * (u * 5.6 - t * 0.8).cos() + 0.1 * (y * 7. + t).sin();
+        let color = sample(
+            colors,
+            0.5 + 0.8 * (u * cos - v * sin),
+            0.5 + 0.8 * (u * sin + v * cos),
+        );
+        let l = color[0] * 0.21 + color[1] * 0.72 + color[2] * 0.07;
+        // Keep the white lyric foreground legible even on white album art.
+        let shade = (0.79 - 0.29 * l / 255.) * (0.89 - 0.26 * v - 0.14 * u);
+        let [r, g, b] = color.map(|c| (c * shade).clamp(0., 255.) as u8);
         Rgba([b, g, r, 255])
     });
     Arc::new(RenderImage::new(vec![Frame::new(data)]))
@@ -122,7 +150,7 @@ impl Render for Fluid {
             && window.is_visible()
             && window.is_window_active();
         let still = cx.reduce_motion() || quality == 3;
-        let dark = cx.theme().is_dark();
+
         self.load(path, cx);
         let elapsed = self.last.elapsed().as_secs_f32();
         let moving =
@@ -131,7 +159,7 @@ impl Render for Fluid {
             window.request_animation_frame()
         }
         if self.frame.is_none()
-            || self.dark != dark
+            || self.quality != Some(quality)
             || self.palette != self.target
             || moving && elapsed >= if quality == 2 { 0.032 } else { 0.015 }
         {
@@ -153,25 +181,53 @@ impl Render for Fluid {
                 }
             }
             let frame = texture(
-                self.palette,
+                &self.palette,
                 self.phase,
-                dark,
                 match quality {
                     1 => 96,
-                    2 => 32,
-                    _ => 56,
+                    2 => 48,
+                    _ => 72,
                 },
             );
             if let Some(old) = self.frame.replace(frame) {
                 let _ = window.drop_image(old);
             }
             self.last = Instant::now();
-            self.dark = dark;
+            self.quality = Some(quality);
         }
-        div().absolute().inset_0().child(
+        // Overscan the border texels of the scaled image atlas.
+        div().absolute().inset(px(-24.)).child(
             img(self.frame.as_ref().unwrap().clone())
                 .size_full()
                 .object_fit(ObjectFit::Fill),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cover_map, fallback, sample};
+
+    #[test]
+    fn blurred_map_keeps_contrasting_regions_and_blends_the_edge() {
+        let image = image::RgbImage::from_fn(32, 32, |x, _| {
+            if x < 16 {
+                image::Rgb([255, 0, 0])
+            } else {
+                image::Rgb([0, 0, 255])
+            }
+        });
+        let map = cover_map(image.into());
+        let left = sample(&map, -1., 0.5);
+        let right = sample(&map, 2., 0.5);
+        let middle = sample(&map, 0.5, 0.5);
+        assert!(left[0] > left[2] + 100. && right[2] > right[0] + 100.);
+        assert!(middle[0] > right[0] && middle[2] > left[2]);
+    }
+
+    #[test]
+    fn coverless_map_is_not_flat() {
+        let map = fallback();
+        assert_ne!(sample(&map, 0., 0.), sample(&map, 1., 1.));
     }
 }
