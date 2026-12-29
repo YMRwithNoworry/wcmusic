@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::*;
 use wcmusic_core::Track;
@@ -10,7 +10,49 @@ use crate::playback::{self, PlaybackSnapshot};
 use crate::settings::PlaybackMode;
 use crate::state::AppState;
 
+/// 音频采样和 UI 收到快照是两个独立时刻。用前者外推进度，从后者开始
+/// 平滑消化采样误差，调音量、加载封面等通知不影响时钟。
+#[derive(Clone, Copy)]
+struct LyricClock {
+    sampled_at: Instant,
+    received_at: Instant,
+    correction_ms: i64,
+}
+
+impl LyricClock {
+    fn position(self, position_ms: u64, now: Instant) -> u64 {
+        let elapsed = now.saturating_duration_since(self.sampled_at).as_millis() as u64;
+        let since_update = now.saturating_duration_since(self.received_at).as_millis() as u64;
+        let remaining = 300_u64.saturating_sub(since_update) as i64;
+        lyrics::extrapolate_position_ms(position_ms, true, elapsed)
+            .saturating_add_signed(self.correction_ms * remaining / 300)
+    }
+
+    fn sample(
+        previous: Option<Self>,
+        old_ms: u64,
+        new_ms: u64,
+        sampled_at: Instant,
+        received_at: Instant,
+    ) -> Self {
+        let mut clock = Self {
+            sampled_at,
+            received_at,
+            correction_ms: 0,
+        };
+        if let Some(old) = previous {
+            let expected = old.position(old_ms, received_at);
+            let measured = clock.position(new_ms, received_at);
+            if expected.abs_diff(measured) <= 90 {
+                clock.correction_ms = (expected as i128 - measured as i128) as i64;
+            }
+        }
+        clock
+    }
+}
+
 pub(super) struct Player {
+    lyric_clock: Option<LyricClock>,
     state: Arc<AppState>,
     queue: Arc<[Track]>,
     index: usize,
@@ -43,6 +85,7 @@ impl Player {
             }
         });
         Self {
+            lyric_clock: None,
             state,
             snapshot,
             queue: Arc::from([]),
@@ -100,6 +143,7 @@ impl Player {
                 self.snapshot.finished = false;
                 self.snapshot.playing = false;
                 self.snapshot.position_ms = 0;
+                self.lyric_clock = None;
                 self.snapshot.error = None;
                 self.queue = queue;
                 self.index = index;
@@ -113,6 +157,12 @@ impl Player {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn lyric_position_ms(&self, now: Instant) -> u64 {
+        let position = self.snapshot.position_ms;
+        self.lyric_clock
+            .map_or(position, |clock| clock.position(position, now))
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) {
@@ -136,6 +186,24 @@ impl Player {
             })
             .cloned();
         let finished = snapshot.finished && snapshot.error.is_none() && !self.completed;
+        if !snapshot.playing {
+            self.lyric_clock = None;
+        } else if snapshot.sampled_at != self.snapshot.sampled_at || self.lyric_clock.is_none() {
+            let previous = if self.snapshot.seek_revision == snapshot.seek_revision {
+                self.lyric_clock
+            } else {
+                None
+            };
+            self.lyric_clock = snapshot.sampled_at.map(|at| {
+                LyricClock::sample(
+                    previous,
+                    self.snapshot.position_ms,
+                    snapshot.position_ms,
+                    at,
+                    Instant::now(),
+                )
+            });
+        }
         self.snapshot = snapshot;
         if let Some(track) = recovered_track {
             let mut queue = self.queue.to_vec();
@@ -320,9 +388,53 @@ fn queue_index(
 
 #[cfg(test)]
 mod tests {
-    use super::queue_index;
+    use super::{LyricClock, queue_index};
     use crate::settings::PlaybackMode;
+    use std::time::{Duration, Instant};
     use wcmusic_core::{Track, TrackSource};
+
+    #[test]
+    fn lyric_clock_stays_smooth_with_delayed_polling_and_jitter() {
+        let origin = Instant::now();
+        let at = |ms| origin + Duration::from_millis(ms);
+        let mut ms = 1000;
+        let mut clock = LyricClock::sample(None, 0, ms, origin, origin);
+        let mut previous = ms;
+        let mut samples = [
+            (150, 238, 1140),
+            (300, 311, 1310),
+            (450, 570, 1445),
+            (600, 655, 1600),
+        ]
+        .into_iter()
+        .peekable();
+        for frame in 1..=50 {
+            let elapsed = frame * 16;
+            if let Some((sampled, _, value)) =
+                samples.next_if(|(_, received, _)| *received <= elapsed)
+            {
+                clock = LyricClock::sample(Some(clock), ms, value, at(sampled), at(elapsed));
+                ms = value;
+            }
+            let current = clock.position(ms, at(elapsed));
+            assert!(
+                (12..=20).contains(&(current - previous)),
+                "frame {frame}: {previous} -> {current}"
+            );
+            previous = current;
+        }
+        assert_eq!(clock.position(ms, at(5000)), ms + 400);
+    }
+
+    #[test]
+    fn lyric_clock_resets_for_seeks_and_discontinuities() {
+        let now = Instant::now();
+        let first = LyricClock::sample(None, 0, 5000, now, now);
+        let jump = LyricClock::sample(Some(first), 5000, 100, now, now);
+        assert_eq!(jump.position(100, now), 100);
+        let seek = LyricClock::sample(None, 100, 80, now, now);
+        assert_eq!(seek.position(80, now), 80);
+    }
 
     fn kugou_track(id: &str, source_id: &str, title: &str, artist: &str) -> Track {
         let mut track = Track::local(id, title, "");

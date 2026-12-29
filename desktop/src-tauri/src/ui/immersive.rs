@@ -41,6 +41,11 @@ impl Layout {
     }
 }
 
+pub(super) fn volume_width(window: &Window) -> f32 {
+    // Four 24px buttons and four 12px gaps share the cover width.
+    (Layout::window(window).cover - 144.).clamp(96., 168.)
+}
+
 impl Desktop {
     pub(super) fn render_immersive(
         &self,
@@ -48,7 +53,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let layout = Layout::window(window);
-        let controls = self.render_player_bar(cx);
+        let controls = self.render_player_bar(window, cx);
         let player = self.player.read(cx);
         let snapshot = &player.snapshot;
         let current = snapshot.current.as_ref();
@@ -224,7 +229,7 @@ impl Desktop {
 
 struct Segment {
     text: SharedString,
-    start: usize,
+    start_px: f32,
     translation: bool,
 }
 
@@ -232,6 +237,28 @@ struct Row {
     top: f32,
     height: f32,
     segments: Vec<Segment>,
+    width: f32,
+    word_ends: Vec<f32>,
+}
+
+impl Row {
+    // 换行后的各段共用同一条以像素计的时间轴，译文不占用演唱时间。
+    fn reveal(&self, line: &LyricLine, now: u64, next: u64) -> f32 {
+        if line.words.is_empty() {
+            return self.width * crate::lyrics::lyric_line_progress(now, line.time_ms, next);
+        }
+        let mut left = 0.;
+        let mut covered = 0.;
+        for (word, &right) in line.words.iter().zip(&self.word_ends) {
+            if now < word.start {
+                break;
+            }
+            covered +=
+                (right - left) * crate::lyrics::lyric_line_progress(now, word.start, word.end);
+            left = right;
+        }
+        covered
+    }
 }
 
 fn shape(window: &Window, text: SharedString, font_size: f32, color: Hsla) -> ShapedLine {
@@ -284,6 +311,16 @@ fn measure(lines: &[LyricLine], layout: &Layout, translate: bool, window: &Windo
         .map(|line| {
             let mut segments = Vec::new();
             let mut height = 0.8 * em;
+            let mut width = 0.;
+            let mut word_ends = Vec::with_capacity(line.words.len());
+            let mut words = line
+                .words
+                .iter()
+                .scan(0usize, |index, w| {
+                    *index = index.saturating_add(w.length);
+                    Some(*index)
+                })
+                .peekable();
             let translation = line.translation.as_deref().filter(|_| translate);
             for (text, secondary) in [
                 (line.text.as_str(), false),
@@ -299,16 +336,34 @@ fn measure(lines: &[LyricLine], layout: &Layout, translate: bool, window: &Windo
                     shaped.x_for_index(i).as_f32()
                 }) {
                     let part = &text[range];
+                    let label: SharedString = part.trim_end().to_owned().into();
                     segments.push(Segment {
-                        text: part.to_owned().into(),
-                        start,
+                        text: label.clone(),
+                        start_px: width,
                         translation: secondary,
                     });
-                    start += part.chars().count();
+                    if !secondary {
+                        let measured = shape(window, label, size, white());
+                        let end = start + part.chars().count();
+                        while let Some(boundary) = words.next_if(|&n| n <= end) {
+                            let n = boundary - start;
+                            let byte = measured
+                                .text
+                                .char_indices()
+                                .nth(n)
+                                .map_or(measured.text.len(), |(i, _)| i);
+                            word_ends.push(width + measured.x_for_index(byte).as_f32());
+                        }
+                        width += measured.width().as_f32();
+                        start = end;
+                    }
                     height += size * 1.32;
                 }
             }
+            word_ends.resize(line.words.len(), width);
             let row = Row {
+                width,
+                word_ends,
                 top,
                 height,
                 segments,
@@ -393,14 +448,7 @@ impl Render for Stage {
         let snapshot = &player.snapshot;
         let duration = snapshot.current.as_ref().map_or(0, |t| t.duration_ms);
         let position = desktop.seek_preview.map_or_else(
-            || {
-                crate::lyrics::extrapolate_position_ms(
-                    snapshot.position_ms,
-                    snapshot.playing,
-                    now.saturating_duration_since(desktop.playback_sampled_at)
-                        .as_millis() as u64,
-                )
-            },
+            || player.lyric_position_ms(now),
             |p| (p * duration as f64 / 100.) as u64,
         );
         let active = current_lyric_index(&player.lines, position, style.offset_ms);
@@ -434,9 +482,8 @@ impl Render for Stage {
             scroll.set_offset(point(px(0.), px(-offset)));
         }
         let karaoke = style.karaoke && settings.lyric_motion && !cx.reduce_motion();
-        if live
-            && ((karaoke && snapshot.playing)
-                || (self.motion.sample(now, 0.12) - target).abs() > 0.1)
+        if (window.is_visible() && karaoke && snapshot.playing)
+            || (live && (self.motion.sample(now, 0.12) - target).abs() > 0.1)
         {
             window.request_animation_frame();
         }
@@ -467,10 +514,7 @@ impl Render for Stage {
             };
             let scale = if animate && !current { 0.94 } else { 1. };
             let progress = if current && karaoke {
-                Some(
-                    line.progress(position.saturating_add_signed(style.offset_ms), next)
-                        * line.text.chars().count() as f32,
-                )
+                Some(row.reveal(line, position.saturating_add_signed(style.offset_ms), next))
             } else {
                 None
             };
@@ -496,7 +540,7 @@ impl Render for Stage {
                         fade * opacity * if part.translation { 0.72 } else { 1. },
                         progress
                             .filter(|_| !part.translation)
-                            .map(|n| n - part.start as f32),
+                            .map(|n| n - part.start_px),
                     )
                     .w_full()
                     .h(px(size * 1.32))
@@ -555,7 +599,7 @@ fn lyric_text(
                 window,
                 text.clone(),
                 em,
-                white().opacity(alpha * base * if blur > 0. { 0.15 } else { 1. }),
+                white().opacity(alpha * base * if blur > 0. { 0.25 } else { 1. }),
             );
             let paint = |window: &mut Window, cx: &mut App, dx, dy| {
                 let _ = line.paint(
@@ -569,32 +613,19 @@ fn lyric_text(
             };
             paint(window, cx, 0., 0.);
             if blur > 0. {
-                for (x, y) in [
-                    (1., 0.),
-                    (-1., 0.),
-                    (0., 1.),
-                    (0., -1.),
-                    (0.7, 0.7),
-                    (-0.7, 0.7),
-                    (0.7, -0.7),
-                    (-0.7, -0.7),
-                ] {
+                for (x, y) in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
                     paint(window, cx, x * blur, y * blur);
                 }
             }
             let Some(n) = progress.filter(|n| *n > 0.) else {
                 return;
             };
-            let mut chars = text.char_indices().skip(n.floor() as usize);
-            let start = chars.next().map_or(text.len(), |v| v.0);
-            let end = chars.next().map_or(text.len(), |v| v.0);
-            let x = line.x_for_index(start);
-            let edge = x + px(crate::lyrics::karaoke_reveal_width(
-                (line.x_for_index(end) - x).as_f32(),
-                n.fract(),
-            ));
-
-            let feather = if end == start { px(0.) } else { px(em * 0.32) };
+            let edge = px(n);
+            let feather = if edge >= line.width() {
+                px(0.)
+            } else {
+                px(em * 0.32)
+            };
             let mut left = px(0.);
             for step in 0..5 {
                 let right = (edge + feather * (step as f32 * 0.25 - 0.5)).max(px(0.));
@@ -621,8 +652,42 @@ fn lyric_text(
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, Motion, wrap};
+    use super::{Layout, Motion, Row, wrap};
+    use crate::lyrics::{LyricLine, LyricWord};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn reveal_uses_pixel_distance_and_honors_timed_gaps() {
+        let row = Row {
+            top: 0.,
+            height: 60.,
+            segments: vec![],
+            width: 100.,
+            word_ends: vec![20., 100.],
+        };
+        let mut line = LyricLine {
+            words: vec![],
+            time_ms: 0,
+            text: "iW".into(),
+            translation: None,
+        };
+        assert_eq!(row.reveal(&line, 500, 1000), 50.);
+        line.words = vec![
+            LyricWord {
+                start: 0,
+                end: 300,
+                length: 1,
+            },
+            LyricWord {
+                start: 500,
+                end: 1000,
+                length: 1,
+            },
+        ];
+        assert_eq!(row.reveal(&line, 400, 1000), 20.);
+        assert_eq!(row.reveal(&line, 750, 1000), 60.);
+        assert_eq!(row.reveal(&line, 1000, 1000), 100.);
+    }
 
     #[test]
     fn horizontal_layout_scales_with_the_window() {

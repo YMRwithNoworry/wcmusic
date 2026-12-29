@@ -155,7 +155,6 @@ struct OverlayView {
     track_key: Option<(String, String)>,
     line_transition: LineTransition,
     has_translation: bool,
-    sampled_at: Instant,
     native_handle: isize,
     native_interactive: bool,
     pending_bounds: Option<Bounds<Pixels>>,
@@ -182,7 +181,6 @@ impl OverlayView {
             track_key: None,
             line_transition: LineTransition::new(None, Instant::now()),
             has_translation: false,
-            sampled_at: Instant::now(),
             native_handle,
             native_interactive: false,
             pending_bounds: None,
@@ -196,15 +194,9 @@ impl OverlayView {
             .reset(view.current_line_index(now, cx), now);
         let player_subscription = cx.observe(&player, |this, _, cx| {
             let now = Instant::now();
-            this.sampled_at = now;
             if this.refresh_player_data(cx) {
                 this.line_transition
                     .reset(this.current_line_index(now, cx), now);
-            } else {
-                let animate = !cx.reduce_motion()
-                    && !matches!(this.style.animation, crate::lyrics::LyricsAnimation::Off);
-                this.line_transition
-                    .set_target(this.current_line_index(now, cx), now, animate);
             }
             this.apply_player_interaction(cx);
             cx.notify();
@@ -258,21 +250,11 @@ impl OverlayView {
     }
 
     fn lyric_position_ms(&self, now: Instant, cx: &App) -> u64 {
-        let snapshot = &self.player.read(cx).snapshot;
-        let elapsed_ms = if snapshot.playing {
-            now.saturating_duration_since(self.sampled_at)
-                .as_millis()
-                .min(400) as u64
-        } else {
-            0
-        };
         crate::lyrics::karaoke_position_ms(
-            crate::lyrics::extrapolate_position_ms(
-                snapshot.position_ms,
-                snapshot.playing,
-                elapsed_ms,
-            )
-            .saturating_add_signed(self.style.offset_ms),
+            self.player
+                .read(cx)
+                .lyric_position_ms(now)
+                .saturating_add_signed(self.style.offset_ms),
             self.style.karaoke,
         )
     }
@@ -353,7 +335,12 @@ impl OverlayView {
             .lines
             .get(current_ix.saturating_add(1))
             .map(|line| line.time_ms)
-            .unwrap_or_else(|| self.lines.get(current_ix).map_or(0, |line| line.time_ms));
+            .unwrap_or_else(|| {
+                snapshot
+                    .current
+                    .as_ref()
+                    .map_or(0, |track| track.duration_ms)
+            });
         let line_progress = player
             .lines
             .get(current_ix)
@@ -428,9 +415,12 @@ impl Render for OverlayView {
         let reduce_motion = cx.reduce_motion();
         let playing = self.player.read(cx).snapshot.playing;
         let karaoke_animating = self.style.karaoke && playing;
-        let line_animating = !reduce_motion
-            && !matches!(self.style.animation, crate::lyrics::LyricsAnimation::Off)
-            && self.line_transition.is_animating(now);
+        let animate =
+            !reduce_motion && !matches!(self.style.animation, crate::lyrics::LyricsAnimation::Off);
+        // 高亮和行位移在同一帧切换，不再等下一次播放器通知。
+        self.line_transition
+            .set_target(self.current_line_index(now, cx), now, animate);
+        let line_animating = animate && self.line_transition.is_animating(now);
         if (karaoke_animating && !reduce_motion) || line_animating {
             window.request_animation_frame();
         }

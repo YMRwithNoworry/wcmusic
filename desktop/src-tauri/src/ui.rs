@@ -138,7 +138,6 @@ pub(super) struct Desktop {
     lyrics_follow_check_revision: u64,
     lyrics_follow_check_task: Option<Task<()>>,
     now_playing_track_key: Option<String>,
-    playback_sampled_at: Instant,
     preferences: Preferences,
     page: Page,
     previous_page: Option<PageSnapshot>,
@@ -198,9 +197,7 @@ impl Desktop {
         let preferences_scroll = ScrollHandle::new();
         let playlist_detail_scroll = ScrollHandle::new();
         let page_scroll = ScrollHandle::new();
-        let playback_sampled_at = Instant::now();
         let player_subscription = cx.observe_in(&player, window, |this, player, _, cx| {
-            this.playback_sampled_at = Instant::now();
             let track_key = player
                 .read(cx)
                 .track()
@@ -280,7 +277,6 @@ impl Desktop {
             lyrics_follow_check_revision: 0,
             lyrics_follow_check_task: None,
             now_playing_track_key: None,
-            playback_sampled_at,
             preferences,
             page: Page::Home,
             previous_page: None,
@@ -674,13 +670,9 @@ impl Desktop {
     }
 
     fn sync_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_overlay(cx);
-    }
-
-    fn refresh_overlay(&mut self, cx: &mut Context<Self>) {
         self.overlay_revision = self.overlay_revision.wrapping_add(1);
         let revision = self.overlay_revision;
-        if !self.settings.lyrics_enabled || self.page == Page::NowPlaying {
+        if !self.settings.lyrics_enabled {
             self.overlay_pending = false;
             if let Some(overlay) = self.overlay.take() {
                 cx.defer(move |cx| overlay.close(cx));
@@ -1085,7 +1077,6 @@ impl Desktop {
         self.page = page;
         if changing_stage {
             self.set_lyrics_following(true, cx);
-            self.refresh_overlay(cx);
             if page == Page::NowPlaying {
                 let main = self.main_window;
                 let focus = self.focus.clone();
@@ -1134,7 +1125,6 @@ impl Desktop {
         self.cancel_mouse_scroll_animations();
         self.set_lyrics_following(true, cx);
         self.page = previous_page.page;
-        self.refresh_overlay(cx);
         self.selected_playlist = previous_page.selected_playlist;
         self.playlist_tracks = previous_page.playlist_tracks;
         self.selected_ranking = previous_page.selected_ranking;
@@ -2624,7 +2614,7 @@ impl Desktop {
         }
     }
 
-    fn render_player_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_player_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let player = self.player.read(cx);
         let snapshot = &player.snapshot;
         let current = snapshot.current.as_ref();
@@ -2844,25 +2834,43 @@ impl Desktop {
             .when(immersive, |v| v.gap_3())
             .flex_shrink_0()
             .child(favorite_button)
-            .when(!immersive, |row| {
-                row.child(
-                    Button::new("lyrics-window")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Captions)
-                        .tooltip(if self.settings.lyrics.locked {
-                            "桌面歌词（右键解锁拖动）"
+            .child(
+                Button::new("lyrics-window")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Captions)
+                    .when(immersive, |v| v.custom(immersive::glass(cx)))
+                    .when(self.settings.lyrics_enabled, |v| {
+                        let colors = &cx.theme().colors;
+                        let style = if immersive {
+                            immersive::glass(cx).color(white().opacity(0.22))
                         } else {
-                            "桌面歌词（右键锁定位置）"
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.set_lyrics_enabled(!this.settings.lyrics_enabled, window, cx);
-                        }))
-                        .on_right_mouse_down(cx.listener(|this, _, window, cx| {
-                            this.toggle_lyrics_lock(window, cx);
-                        })),
-                )
-            })
+                            ButtonStyle::new(cx)
+                                .foreground(colors.accent)
+                                .color(colors.selection)
+                        };
+                        v.custom(style)
+                    })
+                    .tooltip(format!(
+                        "{}桌面歌词（右键{}）",
+                        if self.settings.lyrics_enabled {
+                            "关闭"
+                        } else {
+                            "开启"
+                        },
+                        if self.settings.lyrics.locked {
+                            "解锁拖动"
+                        } else {
+                            "锁定位置"
+                        }
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.set_lyrics_enabled(!this.settings.lyrics_enabled, window, cx);
+                    }))
+                    .on_right_mouse_down(cx.listener(|this, _, window, cx| {
+                        this.toggle_lyrics_lock(window, cx);
+                    })),
+            )
             .child(
                 Button::new("volume-controls")
                     .when(immersive, |v| v.custom(immersive::glass(cx)))
@@ -2873,20 +2881,27 @@ impl Desktop {
                     .menu(audio_menu),
             )
             .child(
-                div().w_16().flex_shrink_0().child(
-                    Slider::new("volume", (snapshot.volume * 100.0).round().into())
-                        .label("音量")
-                        .range(0.0, 100.0)
-                        .step(1.0)
-                        .on_change({
-                            let desktop = cx.weak_entity();
-                            move |value, _, cx| {
-                                let _ = desktop.update(cx, |this, cx| {
-                                    this.set_player_volume(value as f32 / 100.0, cx);
-                                });
-                            }
-                        }),
-                ),
+                div()
+                    .w(px(if immersive {
+                        immersive::volume_width(window)
+                    } else {
+                        104.
+                    }))
+                    .flex_shrink_0()
+                    .child(
+                        Slider::new("volume", (snapshot.volume * 100.0).round().into())
+                            .label("音量")
+                            .range(0.0, 100.0)
+                            .step(1.0)
+                            .on_change({
+                                let desktop = cx.weak_entity();
+                                move |value, _, cx| {
+                                    let _ = desktop.update(cx, |this, cx| {
+                                        this.set_player_volume(value as f32 / 100.0, cx);
+                                    });
+                                }
+                            }),
+                    ),
             )
             .child(
                 Button::new("mode")
@@ -3192,7 +3207,7 @@ impl Render for Desktop {
                     )
                     .child(self.render_content(window, cx)),
             )
-            .child(self.render_player_bar(cx))
+            .child(self.render_player_bar(window, cx))
             .into_any_element()
     }
 }

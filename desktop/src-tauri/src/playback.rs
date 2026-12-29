@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wcmusic_core::{OnlineSearchChannel, Track, TrackSource};
 
@@ -28,6 +28,8 @@ pub struct PlaybackSnapshot {
     pub playing: bool,
     /// 当前播放位置（毫秒）。
     pub position_ms: u64,
+    pub sampled_at: Option<Instant>,
+    pub seek_revision: u64,
     /// 是否已经播完（前端据此切下一首）。
     pub finished: bool,
     /// 正在解析地址 / 下载音频。
@@ -50,6 +52,8 @@ struct Shared {
     spatial_strength: u32,
     playing: bool,
     position_ms: u64,
+    sampled_at: Option<Instant>,
+    seek_revision: u64,
     finished: bool,
     loading: bool,
     error: Option<String>,
@@ -94,6 +98,8 @@ impl Playback {
             spatial_strength: spatial_strength.min(100),
             playing: false,
             position_ms: 0,
+            sampled_at: None,
+            seek_revision: 0,
             finished: false,
             loading: false,
             error: None,
@@ -153,6 +159,7 @@ impl Playback {
             state.playing = false;
             state.finished = false;
             state.position_ms = 0;
+            state.sampled_at = None;
             state.error = None;
         }
         self.send(Command::Play {
@@ -225,6 +232,8 @@ impl Playback {
             request_id: shared.request_id,
             playing: shared.playing,
             position_ms: shared.position_ms,
+            sampled_at: shared.sampled_at,
+            seek_revision: shared.seek_revision,
             finished: shared.finished,
             loading: shared.loading,
             current: shared.current.clone(),
@@ -321,10 +330,14 @@ fn handle(command: Command, player: &mut Option<AudioPlayer>, shared: &Arc<Mutex
             });
         }
         Command::Seek(position_ms) => {
-            if let Some(player) = player.as_mut()
-                && let Err(error) = player.seek(Duration::from_millis(position_ms))
-            {
-                set(shared, |state| state.error = Some(error));
+            if let Some(player) = player.as_mut() {
+                match player.seek(Duration::from_millis(position_ms)) {
+                    Ok(()) => set(shared, |state| {
+                        state.sampled_at = None;
+                        state.seek_revision = state.seek_revision.wrapping_add(1);
+                    }),
+                    Err(error) => set(shared, |state| state.error = Some(error)),
+                }
             }
         }
         Command::SetVolume(volume) => {
@@ -1191,14 +1204,20 @@ fn refresh(player: &Option<AudioPlayer>, shared: &Arc<Mutex<Shared>>) {
     let Some(player) = player.as_ref() else {
         return;
     };
-    let position = player.position().unwrap_or_default();
+    let position_ms = player.position().unwrap_or_default().as_millis() as u64;
+    let sampled_at = Instant::now();
     let finished = player.has_finished();
     let quality = player.aggregate_quality();
     set(shared, |state| {
         if state.loading || state.current.is_none() || (!state.playing && state.error.is_some()) {
             return;
         }
-        state.position_ms = position.as_millis() as u64;
+        if !state.playing || finished {
+            state.sampled_at = None;
+        } else if position_ms != state.position_ms || state.sampled_at.is_none() {
+            state.sampled_at = Some(sampled_at);
+        }
+        state.position_ms = position_ms;
         if let (Some(index), Some(track)) = (quality, state.current.as_mut()) {
             let label = source::QUALITIES[index];
             if track.quality.as_deref() != Some(label) {
