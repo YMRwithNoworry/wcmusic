@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dav_service.dart';
 
 import '../../domain/models/lyric_line.dart';
 import '../../domain/models/track.dart';
@@ -54,9 +55,12 @@ class OnlineLyricService implements LyricService {
       TrackSource.kg => await _loadKugou(sourceId),
       TrackSource.tx => await _loadQq(sourceId),
       TrackSource.wy => await _loadNetease(sourceId),
+      TrackSource.webDav => parseLrc(
+        await DavService.call("lyrics", id: sourceId, path: track.uri),
+      ),
       TrackSource.local ||
       TrackSource.mg ||
-      TrackSource.custom => const <LyricLine>[],
+      TrackSource.custom => <LyricLine>[],
     };
     lines.sort((left, right) => left.time.compareTo(right.time));
     return lines;
@@ -84,8 +88,8 @@ class OnlineLyricService implements LyricService {
         LyricLine(
           time: Duration(milliseconds: (time * 1000).round()),
           text: lyric,
-          translation: _text(value['translateLyric']) ??
-              _text(value['translation']),
+          translation:
+              _text(value['translateLyric']) ?? _text(value['translation']),
         ),
       );
     }
@@ -128,8 +132,9 @@ class OnlineLyricService implements LyricService {
     final content = download is Map ? _text(download['content']) : null;
     if (content == null) return const [];
     final lyrics = parseLrc(utf8.decode(base64Decode(content)));
-    final translatedContent =
-        download is Map ? _text(download['trans_content']) : null;
+    final translatedContent = download is Map
+        ? _text(download['trans_content'])
+        : null;
     return translatedContent == null
         ? lyrics
         : _withTranslations(
@@ -173,10 +178,7 @@ class OnlineLyricService implements LyricService {
     final lyric = lrc is Map ? _text(lrc['lyric']) : null;
     final translation = tlyric is Map ? _text(tlyric['lyric']) : null;
     if (lyric == null) return const [];
-    return _withTranslations(
-      parseLrc(lyric),
-      parseLrc(translation ?? ''),
-    );
+    return _withTranslations(parseLrc(lyric), parseLrc(translation ?? ''));
   }
 
   Future<dynamic> _getJson(Uri uri) async {
@@ -237,6 +239,7 @@ List<LyricLine> _withTranslations(
     for (final line in lyrics)
       LyricLine(
         time: line.time,
+        words: line.words,
         text: line.text,
         translation: translatedByTime[line.time.inMilliseconds],
       ),
@@ -247,6 +250,12 @@ List<LyricLine> parseLrc(String content) {
   final timestamp = RegExp(r'\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]');
   final lines = <LyricLine>[];
   for (final rawLine in const LineSplitter().convert(content)) {
+    final krc = RegExp(r'^\[(\d+),\d+\](.*)$').firstMatch(rawLine);
+    if (krc != null) {
+      final start = int.parse(krc[1]!);
+      lines.add(_timedLine(Duration(milliseconds: start), krc[2]!));
+      continue;
+    }
     final matches = timestamp.allMatches(rawLine).toList(growable: false);
     if (matches.isEmpty) continue;
     final text = rawLine.replaceAll(timestamp, '').trim();
@@ -262,17 +271,43 @@ List<LyricLine> parseLrc(String content) {
         _ => int.parse(fraction.substring(0, 3)),
       };
       lines.add(
-        LyricLine(
-          time: Duration(
+        _timedLine(
+          Duration(
             minutes: minutes,
             seconds: seconds,
             milliseconds: milliseconds,
           ),
-          text: text,
+          text,
         ),
       );
     }
   }
   lines.sort((left, right) => left.time.compareTo(right.time));
   return lines;
+}
+
+LyricLine _timedLine(Duration time, String raw) {
+  final tag = RegExp(r'<(?:(\d+):(\d{2})[.:](\d{1,3})|(\d+),(\d+),\d+)>');
+  final matches = tag.allMatches(raw).toList();
+  if (matches.isEmpty) return LyricLine(time: time, text: raw);
+  int start(RegExpMatch m) => m[4] != null
+      ? time.inMilliseconds + int.parse(m[4]!)
+      : int.parse(m[1]!) * 60000 +
+            int.parse(m[2]!) * 1000 +
+            int.parse(m[3]!.padRight(3, '0'));
+  final words = <LyricWord>[];
+  int offset = raw.substring(0, matches.first.start).runes.length;
+  for (var i = 0; i < matches.length; i++) {
+    final m = matches[i], next = i + 1 < matches.length ? matches[i + 1] : null;
+    final length = raw.substring(m.end, next?.start).runes.length;
+    final from = start(m);
+    final to = m[5] != null
+        ? from + int.parse(m[5]!)
+        : next != null
+        ? start(next)
+        : from + 500;
+    if (length > 0) words.add(LyricWord(from, to, offset, length));
+    offset += length;
+  }
+  return LyricLine(time: time, text: raw.replaceAll(tag, ''), words: words);
 }

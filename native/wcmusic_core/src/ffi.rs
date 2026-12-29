@@ -112,3 +112,23 @@ mod tests {
         assert_eq!(version.to_str().unwrap(), "0.1.0");
     }
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wcmusic_dav(input: *const c_char) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        if input.is_null() {
+            return Err(String::from("参数为空"));
+        }
+        let req: serde_json::Value =
+            serde_json::from_slice(unsafe { std::ffi::CStr::from_ptr(input) }.to_bytes())
+                .map_err(|_| "参数格式错误")?;
+        let folder = req["folder"].as_str().ok_or("缺少目录")?.to_owned();
+        crate::dav::command(std::path::Path::new(&folder), req)
+    })
+    .unwrap_or_else(|_| Err("网络曲库异常".into()));
+    let response = match result {
+        Ok(data) => json!({"data":data}),
+        Err(error) => json!({"error":error}),
+    };
+    CString::new(response.to_string()).unwrap().into_raw()
+}

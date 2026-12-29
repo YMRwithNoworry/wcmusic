@@ -409,6 +409,68 @@ impl Desktop {
                     cx,
                 ),
                 setting_row(
+                    "AMLL 流体背景",
+                    None,
+                    Switch::new("flow_enabled", settings.flow_enabled)
+                        .name("AMLL 流体背景")
+                        .on_change(setting_switch_listener(cx, |this, v, _, cx| {
+                            this.settings.flow_enabled = v;
+                            this.save(cx);
+                        })),
+                    cx,
+                ),
+                setting_row(
+                    "AMLL 歌词动效",
+                    None,
+                    Switch::new("lyric_motion", settings.lyric_motion)
+                        .name("AMLL 歌词动效")
+                        .on_change(setting_switch_listener(cx, |this, v, _, cx| {
+                            this.settings.lyric_motion = v;
+                            this.save(cx);
+                        })),
+                    cx,
+                ),
+                setting_row(
+                    "非当前行歌词虚化",
+                    None,
+                    Switch::new("lyric_blur", settings.lyric_blur)
+                        .name("非当前行歌词虚化")
+                        .on_change(setting_switch_listener(cx, |this, v, _, cx| {
+                            this.settings.lyric_blur = v;
+                            this.save(cx);
+                        })),
+                    cx,
+                ),
+                setting_row(
+                    "流体动画质量",
+                    None,
+                    Button::new(
+                        "flow-quality",
+                        ["自动", "高", "省电", "静态"][settings.flow_quality.min(3)],
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.flow_quality = (this.settings.flow_quality.min(3) + 1) % 4;
+                        this.save(cx);
+                    })),
+                    cx,
+                ),
+                setting_row(
+                    "流体动画速度",
+                    None,
+                    Button::new("flow-speed", format!("{} 倍", settings.flow_speed))
+                        .variant(ButtonVariant::Outline)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings.flow_speed = if this.settings.flow_speed >= 2. {
+                                0.25
+                            } else {
+                                this.settings.flow_speed + 0.25
+                            };
+                            this.save(cx);
+                        })),
+                    cx,
+                ),
+                setting_row(
                     "歌曲换源",
                     Some("原平台无法播放或响应过慢时，尝试其他平台的同名歌曲"),
                     Switch::new("song-source-fallback", settings.song_source_fallback)

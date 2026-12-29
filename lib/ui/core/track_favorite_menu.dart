@@ -20,16 +20,15 @@ Future<void> showTrackFavoriteMenu(
       ? null
       : viewModel.folders[removableFolderIndex];
   final supportsQualitySelection =
+      track.source != TrackSource.webDav &&
       track.source != TrackSource.local &&
       (track.sourceId?.isNotEmpty ?? false);
   final qualityValues = viewModel.downloadQualityValues(track);
   final box = context.findRenderObject() as RenderBox?;
   if (box == null) return;
-  final overlay = Navigator.of(context).overlay!.context.findRenderObject() as RenderBox;
-  final position = box.localToGlobal(
-    Offset.zero,
-    ancestor: overlay,
-  );
+  final overlay =
+      Navigator.of(context).overlay!.context.findRenderObject() as RenderBox;
+  final position = box.localToGlobal(Offset.zero, ancestor: overlay);
   final action = await showMenu<String>(
     context: context,
     position: RelativeRect.fromLTRB(
@@ -221,4 +220,3 @@ Future<String?> _promptFolderName(BuildContext context) async {
   controller.dispose();
   return name == null || name.isEmpty ? null : name;
 }
-

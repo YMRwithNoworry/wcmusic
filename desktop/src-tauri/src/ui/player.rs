@@ -242,6 +242,9 @@ impl Player {
                         if let Ok(Some(path)) = playback::artwork_path(&track, proxy) {
                             return Some(path);
                         }
+                        if track.source == wcmusic_core::TrackSource::WebDav {
+                            return None;
+                        }
                         track.artwork_uri = crate::online::track_artwork_uri(&track, proxy)
                             .ok()
                             .flatten();

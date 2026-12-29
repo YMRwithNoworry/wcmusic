@@ -27,9 +27,9 @@ class _SettingsViewState extends State<SettingsView> {
     try {
       if (await DiagnosticLog.share()) return;
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('无法生成日志或打开分享面板')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('无法生成日志或打开分享面板')));
     } on Object catch (error) {
       DiagnosticLog.failure('分享日志', error);
       if (!mounted) return;
@@ -44,6 +44,7 @@ class _SettingsViewState extends State<SettingsView> {
   @override
   Widget build(BuildContext context) {
     final viewModel = context.watch<PlayerViewModel>();
+    final a = viewModel.amll;
     final isAndroid = Theme.of(context).platform == TargetPlatform.android;
     return PageScaffold(
       title: '设置',
@@ -53,6 +54,45 @@ class _SettingsViewState extends State<SettingsView> {
           _SettingSection(
             title: '播放',
             children: [
+              SwitchListTile(
+                title: const Text('AMLL 流体背景'),
+                value: a.flow,
+                onChanged: (v) => viewModel.setAmll(a.copy(flow: v)),
+              ),
+              SwitchListTile(
+                title: const Text('AMLL 歌词动效'),
+                value: a.motion,
+                onChanged: (v) => viewModel.setAmll(a.copy(motion: v)),
+              ),
+              SwitchListTile(
+                title: const Text('非当前行歌词虚化'),
+                value: a.blur,
+                onChanged: (v) => viewModel.setAmll(a.copy(blur: v)),
+              ),
+              ListTile(
+                title: const Text('流体动画质量'),
+                trailing: DropdownButton<int>(
+                  value: a.quality,
+                  items: [
+                    for (var i = 0; i < 4; i++)
+                      DropdownMenuItem(
+                        value: i,
+                        child: Text(['自动', '高', '省电', '静态'][i]),
+                      ),
+                  ],
+                  onChanged: (v) => viewModel.setAmll(a.copy(quality: v)),
+                ),
+              ),
+              ListTile(
+                title: Text('流体动画速度 · ${a.speed} 倍'),
+                subtitle: Slider(
+                  value: a.speed,
+                  min: .25,
+                  max: 2,
+                  divisions: 7,
+                  onChanged: (v) => viewModel.setAmll(a.copy(speed: v)),
+                ),
+              ),
               SwitchListTile(
                 value: viewModel.backgroundPlayback,
                 onChanged: viewModel.setBackgroundPlayback,
@@ -66,9 +106,7 @@ class _SettingsViewState extends State<SettingsView> {
                     : null,
                 title: Text(isAndroid ? '悬浮窗歌词' : '桌面歌词'),
                 subtitle: Text(
-                  isAndroid
-                      ? '在其他应用上方和锁屏通知中同步显示歌词'
-                      : '在桌面置顶窗口中同步显示歌词',
+                  isAndroid ? '在其他应用上方和锁屏通知中同步显示歌词' : '在桌面置顶窗口中同步显示歌词',
                 ),
               ),
               SwitchListTile(

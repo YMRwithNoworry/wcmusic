@@ -1,6 +1,7 @@
 //! WCMusic 原生 Windows 客户端。Ely GPUI 界面直接调用 Rust 服务。
 
 mod audio;
+mod network;
 mod diagnostics;
 mod hotkey;
 mod local_music;

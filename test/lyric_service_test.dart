@@ -6,6 +6,18 @@ import 'package:wcmusic/data/services/lyric_service.dart';
 import 'package:wcmusic/domain/models/track.dart';
 
 void main() {
+  test('preserves enhanced LRC and KRC word intervals', () {
+    for (final raw in [
+      '[00:01]<00:01.00>甲<00:01.20>乙<00:02.00>',
+      '[1000,1000]<0,200,0>甲<200,800,0>乙',
+    ]) {
+      final line = parseLrc(raw).single;
+      expect(line.text, '甲乙');
+      expect(line.words.last.end, 2000);
+      expect(line.progress(const Duration(milliseconds: 1200)), .5);
+      expect(line.progress(const Duration(milliseconds: 1600)), .75);
+    }
+  });
   test('parses LRC timestamps and ignores metadata', () {
     final lines = parseLrc('''
 [ti:测试歌曲]

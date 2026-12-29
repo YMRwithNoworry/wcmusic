@@ -46,6 +46,11 @@ class ArtworkLoader {
   }
 
   Future<Uint8List> load(String rawUrl) async {
+    if (rawUrl.startsWith('/') &&
+        rawUrl.contains('/dav/') &&
+        !rawUrl.contains('..')) {
+      return File(rawUrl).readAsBytes();
+    }
     Object? lastError;
     StackTrace? lastStackTrace;
     for (final uri in _candidates(rawUrl)) {

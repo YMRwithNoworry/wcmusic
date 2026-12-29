@@ -26,6 +26,8 @@ use crate::state::AppState;
 use crate::{VERSION, online, playback};
 
 mod controls;
+mod fluid;
+mod network_library;
 mod overlay;
 mod platform;
 mod player;
@@ -55,6 +57,7 @@ enum Page {
     Home,
     Search,
     Library,
+    Network,
     Rankings,
     Favorites,
     Sources,
@@ -63,10 +66,11 @@ enum Page {
 }
 
 impl Page {
-    const NAV: [(Self, &'static str); 7] = [
+    const NAV: [(Self, &'static str); 8] = [
         (Self::Search, "搜索音乐"),
         (Self::Home, "发现音乐"),
         (Self::Library, "本地曲库"),
+        (Self::Network, "网络曲库"),
         (Self::Rankings, "排行榜"),
         (Self::Favorites, "我的收藏"),
         (Self::Sources, "音源管理"),
@@ -79,7 +83,7 @@ impl Page {
         match self {
             Self::Home => IconName::Music,
             Self::Search => IconName::Search,
-            Self::Library => IconName::Library,
+            Self::Network | Self::Library => IconName::Library,
             Self::Rankings => IconName::ChartLine,
             Self::Favorites => IconName::Heart,
             Self::Sources => IconName::Puzzle,
@@ -140,6 +144,8 @@ pub(super) struct Desktop {
     preferences: Preferences,
     page: Page,
     previous_page: Option<PageSnapshot>,
+    fluid: Entity<fluid::Fluid>,
+    dav: network_library::Library,
     search_input: Entity<TextInput>,
     channel: OnlineSearchChannel,
     search_results: Vec<Track>,
@@ -183,6 +189,8 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let owner = cx.weak_entity();
+        let fluid = cx.new(|_| fluid::Fluid::new(owner));
         let search_input =
             cx.new(|cx| TextInput::new(window, cx).placeholder("搜索歌曲、歌手或专辑"));
         let player = cx.new(|cx| Player::new(state.clone(), cx));
@@ -276,6 +284,8 @@ impl Desktop {
             preferences,
             page: Page::Home,
             previous_page: None,
+            fluid,
+            dav: network_library::Library::new(window, cx),
             search_input,
             channel,
             search_results: Vec::new(),
@@ -414,7 +424,7 @@ impl Desktop {
         let revision = self.lyrics_follow_check_revision;
         self.lyrics_follow_check_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(250))
+                .timer(Duration::from_millis(3000))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.lyrics_follow_check_revision != revision
@@ -440,7 +450,8 @@ impl Desktop {
                         this.settings.lyrics.offset_ms,
                     );
                     let scroll_top = (-this.now_playing_lyrics_scroll.offset().y.as_f32()).max(0.0);
-                    should_follow_lyrics(scroll_top, active_line_index, player.lines.len())
+                    this.settings.lyric_motion
+                        || should_follow_lyrics(scroll_top, active_line_index, player.lines.len())
                 };
 
                 if this.now_playing_lyrics_following != should_follow {
@@ -2379,6 +2390,8 @@ impl Desktop {
         let player = self.player.read(cx);
         let snapshot = &player.snapshot;
         if snapshot.playing
+            && window.is_window_active()
+            && self.settings.lyric_motion
             && self.settings.lyrics.karaoke
             && !player.lines.is_empty()
             && !cx.reduce_motion()
@@ -2399,6 +2412,9 @@ impl Desktop {
             snapshot.playing,
             elapsed_ms,
         );
+        let position_ms = self.seek_preview.map_or(position_ms, |percent| {
+            (percent * current.map_or(0, |t| t.duration_ms) as f64 / 100.) as u64
+        });
         let lyric_position_ms = crate::lyrics::karaoke_position_ms(
             position_ms.saturating_add_signed(self.settings.lyrics.offset_ms),
             self.settings.lyrics.karaoke,
@@ -2412,6 +2428,9 @@ impl Desktop {
                 .get(index + 1)
                 .map(|next_line| next_line.time_ms)
                 .unwrap_or_else(|| current.map_or(line.time_ms, |track| track.duration_ms));
+            if !line.words.is_empty() {
+                return line.progress(lyric_position_ms, next_time_ms);
+            }
             let duration_ms = next_time_ms.saturating_sub(line.time_ms);
             if duration_ms == 0 {
                 0.0
@@ -2460,8 +2479,14 @@ impl Desktop {
                     } else {
                         None
                     };
-                    let karaoke = active && self.settings.lyrics.karaoke;
-                    let font_size = if active { px(21.) } else { px(18.) };
+                    let karaoke =
+                        active && self.settings.lyric_motion && self.settings.lyrics.karaoke;
+                    let distance = active_line_index.map_or(1, |i| i.abs_diff(index)).min(5) as f32;
+                    let font_size = if active && self.settings.lyric_motion {
+                        px(24.)
+                    } else {
+                        px(18.)
+                    };
                     let highlight_color = rgba(crate::lyrics::tint(
                         self.settings.lyrics.highlight_color,
                         self.settings.lyrics.highlight_alpha,
@@ -2469,6 +2494,11 @@ impl Desktop {
                     .into();
                     v_flex()
                         .w_full()
+                        .opacity(if self.settings.lyric_blur && !active {
+                            0.78 - distance * 0.09
+                        } else {
+                            1.
+                        })
                         .h(px(NOW_PLAYING_LYRIC_ROW_HEIGHT))
                         .flex_shrink_0()
                         .justify_center()
@@ -2501,11 +2531,12 @@ impl Desktop {
                                         .update(cx, |player, cx| player.seek(position, cx));
                                 }));
 
-                            if karaoke {
+                            if karaoke || (self.settings.lyric_blur && !active) {
                                 button =
                                     button.aria_label(label.clone()).child(karaoke_lyric_text(
                                         label,
-                                        active_line_progress,
+                                        if karaoke { active_line_progress } else { 0. },
+                                        if active { 0. } else { distance * 0.35 },
                                         font_size,
                                         highlight_color,
                                         cx.theme().colors.fg,
@@ -2546,7 +2577,7 @@ impl Desktop {
         let cover = div()
             .w(px(280.))
             .h(px(280.))
-            .rounded(px(8.))
+            .rounded(px(24.))
             .overflow_hidden()
             .bg(cx.theme().colors.bg)
             .when_some(player.artwork.as_ref(), |view, path| {
@@ -2990,7 +3021,11 @@ impl Desktop {
         self.seek_dragging = false;
         if let Some(value) = self.seek_preview.take() {
             self.player.update(cx, |player, cx| {
-                let duration = player.track().map_or(0, |track| track.duration_ms);
+                let duration = player
+                    .snapshot
+                    .current
+                    .as_ref()
+                    .map_or(0, |track| track.duration_ms);
                 player.seek(
                     (value.clamp(0.0, 100.0) * duration as f64 / 100.0) as u64,
                     cx,
@@ -3226,6 +3261,7 @@ impl Desktop {
                                     let owner = cx.weak_entity();
                                     move |value, _, cx| {
                                         let _ = owner.update(cx, |this, cx| {
+                                            this.now_playing_lyrics_following = true;
                                             this.seek_preview = Some(value);
                                             if this.seek_dragging {
                                                 cx.notify();
@@ -3404,6 +3440,7 @@ impl Desktop {
             let page = match self.page {
                 Page::Home => self.render_home(cx).into_any_element(),
                 Page::Search => self.render_search(window, cx).into_any_element(),
+                Page::Network => self.render_network(cx).into_any_element(),
                 Page::Library => self.render_library(cx).into_any_element(),
                 Page::Rankings | Page::NowPlaying => unreachable!(),
                 Page::Favorites => self.render_favorites(cx).into_any_element(),
@@ -3467,6 +3504,11 @@ impl Render for Desktop {
             .font_family(theme::FONT)
             .bg(cx.theme().colors.bg)
             .text_color(cx.theme().colors.fg)
+            .relative()
+            .when(
+                self.page == Page::NowPlaying && self.settings.flow_enabled,
+                |v| v.child(self.fluid.clone()),
+            )
             .child(self.mouse_scroll_controller(cx))
             .child(
                 h_flex()
@@ -3563,6 +3605,9 @@ fn download_track_to_file(
     aggregate_sources: bool,
     use_proxy: bool,
 ) -> Result<PathBuf, String> {
+    if track.source == TrackSource::WebDav {
+        return Err("网络曲库仅支持在线播放".into());
+    }
     let bytes = if track.source == TrackSource::Local || local_file_exists(&track.uri) {
         let path = track
             .uri
@@ -3739,6 +3784,7 @@ fn snapshot_mode(mode: PlaybackMode) -> &'static str {
 fn karaoke_lyric_text(
     text: SharedString,
     progress: f32,
+    blur: f32,
     font_size: Pixels,
     highlight_color: Hsla,
     foreground: Hsla,
@@ -3763,6 +3809,10 @@ fn karaoke_lyric_text(
                 underline: None,
                 strikethrough: None,
             };
+            let mut foreground = foreground;
+            if blur > 0. {
+                foreground.a *= 0.17;
+            }
             let foreground_runs = [make_run(foreground)];
             let foreground_line =
                 window
@@ -3773,6 +3823,27 @@ fn karaoke_lyric_text(
                 bounds.origin.x,
                 bounds.origin.y + (bounds.size.height - line_height) / 2.0,
             );
+            if blur > 0. {
+                for (dx, dy) in [
+                    (-1., 0.),
+                    (1., 0.),
+                    (0., -1.),
+                    (0., 1.),
+                    (-0.7, -0.7),
+                    (0.7, 0.7),
+                    (-0.7, 0.7),
+                    (0.7, -0.7),
+                ] {
+                    let _ = foreground_line.paint(
+                        origin + point(px(dx * blur), px(dy * blur)),
+                        line_height,
+                        TextAlign::Center,
+                        Some(bounds.size.width),
+                        window,
+                        cx,
+                    );
+                }
+            }
             let _ = foreground_line.paint(
                 origin,
                 line_height,

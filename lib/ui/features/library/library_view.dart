@@ -1,3 +1,4 @@
+import 'network_library.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -18,6 +19,14 @@ class LibraryView extends StatelessWidget {
     return PageScaffold(
       title: '曲库',
       actions: [
+        IconButton(
+          tooltip: '网络曲库',
+          icon: const Icon(Icons.cloud_outlined),
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const NetworkLibrary()),
+          ),
+        ),
         IconButton.filledTonal(
           onPressed: () => _createFolder(context),
           icon: const Icon(LucideIcons.folderPlus),

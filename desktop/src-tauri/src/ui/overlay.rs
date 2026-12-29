@@ -354,9 +354,10 @@ impl OverlayView {
             .get(current_ix.saturating_add(1))
             .map(|line| line.time_ms)
             .unwrap_or_else(|| self.lines.get(current_ix).map_or(0, |line| line.time_ms));
-        let current_time = self.lines.get(current_ix).map_or(0, |line| line.time_ms);
-        let line_progress =
-            crate::lyrics::lyric_line_progress(lyric_position_ms, current_time, next_time);
+        let line_progress = player
+            .lines
+            .get(current_ix)
+            .map_or(0., |line| line.progress(lyric_position_ms, next_time));
         let animation_enabled =
             !matches!(self.style.animation, crate::lyrics::LyricsAnimation::Off)
                 && !cx.reduce_motion();

@@ -2,6 +2,15 @@
 
 WCMusic 是面向 Windows 与 Android 的音乐播放器。Windows 桌面端使用 Rust + Ely GPUI Components 原生客户端，Android 使用 Flutter；Rust 核心负责曲库数据、歌单解析和洛雪自定义音源的 QuickJS 初始化校验。
 
+## 网络曲库与沉浸播放
+
+Windows 在侧栏打开「网络曲库」，Android 在「曲库」点云朵按钮。添加挂载时填写名称、服务器地址、用户名、密码和根目录。使用 OpenList 或 AList 时选择对应模式，应用会在服务器地址后补上 `/dav`。建议使用 HTTPS 和只读账户，HTTP 无法保护传输中的登录信息。编辑挂载时请重新填写密码。
+
+- 先测试连接，再保存。浏览目录可直接播放，选择「扫描入库」会递归索引当前目录。再次扫描只更新发生变化的文件。取消扫描保留上次索引。
+- 服务器须支持 WebDAV Basic 认证或匿名读取。支持 Range 的服务器可分段传输，其他服务器顺序读取。移除挂载只清理本地数据，不修改服务器文件。
+- 「在线补全歌曲信息」默认关闭。开启后，缺少元数据的歌曲会用歌手和歌名查询网易云，播放始终使用挂载文件。
+- 在「设置 → 播放」可调整流体背景、动画速度、画质和歌词动效。可选省电或静态背景。点歌词可跳转，手动滚动后会恢复跟随。
+
 ## Windows 桌面客户端
 
 Windows 桌面端是原生 Rust + Ely GPUI Components 应用，直接复用 `native/wcmusic_core`，不依赖 Tauri 或 Web 前端工具链。开发构建需要 Rust 1.100.1 或更新版本、Visual Studio 2022 C++ 桌面开发组件和 Windows SDK。

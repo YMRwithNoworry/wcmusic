@@ -1,4 +1,4 @@
-enum TrackSource { local, kw, kg, tx, wy, mg, custom }
+enum TrackSource { local, webDav, kw, kg, tx, wy, mg, custom }
 
 class Track {
   const Track({

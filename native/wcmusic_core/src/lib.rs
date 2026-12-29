@@ -1,3 +1,4 @@
+pub mod dav;
 mod database;
 mod ffi;
 mod library;

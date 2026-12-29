@@ -123,16 +123,14 @@ class DownloadButton extends StatelessWidget {
         : viewModel.downloadQualityValues(track);
     final supportsQualitySelection =
         track != null &&
+        track.source != TrackSource.webDav &&
         track.source != TrackSource.local &&
         (track.sourceId?.isNotEmpty ?? false);
     return PopupMenuButton<String>(
       enabled: track != null,
       tooltip: '选择音质并下载',
       icon: const Icon(LucideIcons.download),
-      onSelected: (value) => viewModel.downloadTrackAtQuality(
-        track!,
-        value,
-      ),
+      onSelected: (value) => viewModel.downloadTrackAtQuality(track!, value),
       itemBuilder: (context) => [
         if (supportsQualitySelection)
           for (final quality in qualityValues)

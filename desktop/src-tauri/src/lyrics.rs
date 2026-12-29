@@ -279,7 +279,15 @@ fn finite_or(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LyricWord {
+    pub start: u64,
+    pub end: u64,
+    pub length: usize,
+}
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LyricLine {
+    #[serde(default)]
+    pub words: Vec<LyricWord>,
     pub time_ms: u64,
     pub text: String,
     /// 音乐平台提供的逐行译文。
@@ -302,11 +310,70 @@ pub(crate) fn karaoke_reveal_width(line_width: f32, progress: f32) -> f32 {
 }
 
 impl LyricLine {
+    pub fn progress(&self, now: u64, next: u64) -> f32 {
+        if self.words.is_empty() {
+            return lyric_line_progress(now, self.time_ms, next);
+        }
+        let mut count = 0.;
+        for w in &self.words {
+            if w.start > now {
+                break;
+            }
+            count += w.length as f32 * lyric_line_progress(now, w.start, w.end);
+        }
+        (count / self.text.chars().count().max(1) as f32).clamp(0., 1.)
+    }
+    fn timed(time: u64, raw: &str, translation: Option<String>) -> Self {
+        static TAG: OnceLock<Regex> = OnceLock::new();
+        let tag = TAG.get_or_init(|| {
+            Regex::new(r"<(?:(\d{1,3}):(\d{2})[.:](\d{1,3})|(\d{1,9}),(\d{1,9}),\d+)>").unwrap()
+        });
+        let mut line = Self::new(time, tag.replace_all(raw, "").trim().into(), translation);
+        let stamps = tag
+            .captures_iter(raw)
+            .map(|m| {
+                let pos = m.get(0).unwrap();
+                let num = |i| {
+                    m.get(i)
+                        .and_then(|v| v.as_str().parse::<u64>().ok())
+                        .unwrap_or(0)
+                };
+                let start = if m.get(4).is_some() {
+                    time.saturating_add(num(4))
+                } else {
+                    num(1) * 60000 + num(2) * 1000 + num(3) * 10u64.pow(3 - m[3].len() as u32)
+                };
+                (pos, start, num(5))
+            })
+            .collect::<Vec<_>>();
+        for (i, (pos, start, duration)) in stamps.iter().enumerate() {
+            let next = stamps.get(i + 1);
+            let length = raw[pos.end()..next.map_or(raw.len(), |v| v.0.start())]
+                .chars()
+                .count();
+            if length == 0 {
+                continue;
+            }
+            let end = if *duration > 0 {
+                start.saturating_add(*duration)
+            } else {
+                next.map_or(start.saturating_add(500), |v| v.1)
+            };
+            line.words.push(LyricWord {
+                start: *start,
+                end,
+                length,
+            });
+        }
+        line
+    }
+
     fn new(time_ms: u64, text: String, translation: Option<String>) -> Self {
         Self {
             time_ms,
             text,
             translation,
+            words: vec![],
         }
     }
 }
@@ -421,9 +488,9 @@ fn parse_lrc_lines(content: &str) -> Vec<LyricLine> {
                     .and_then(|value| value.parse::<u64>().ok())
                     .unwrap_or(0),
             };
-            lines.push(LyricLine::new(
+            lines.push(LyricLine::timed(
                 Duration::from_secs(minutes * 60 + seconds).as_millis() as u64 + milliseconds,
-                text.clone(),
+                &text,
                 None,
             ));
         }
@@ -433,6 +500,14 @@ fn parse_lrc_lines(content: &str) -> Vec<LyricLine> {
 }
 
 pub fn fetch_lyrics(track: &Track, use_proxy: bool) -> Result<Vec<LyricLine>, String> {
+    if track.source == TrackSource::WebDav {
+        let content = crate::network::media(track, "lyrics")?;
+        let lines = parse_lrc_lines(&content);
+        if lines.is_empty() && content.contains(",") {
+            return parse_kugou_krc_text(&content);
+        }
+        return Ok(lines);
+    }
     if track.source == TrackSource::Local {
         return Ok(Vec::new());
     }
@@ -478,7 +553,9 @@ fn fetch_platform_lyrics(track: &Track, use_proxy: bool) -> Result<Vec<LyricLine
         TrackSource::Kg => load_kugou(source_id, use_proxy)?,
         TrackSource::Tx => load_qq(source_id, use_proxy)?,
         TrackSource::Wy => load_netease(source_id, use_proxy)?,
-        TrackSource::Local | TrackSource::Mg | TrackSource::Custom => Vec::new(),
+        TrackSource::WebDav | TrackSource::Local | TrackSource::Mg | TrackSource::Custom => {
+            Vec::new()
+        }
     };
     let mut lines = lines;
     lines.retain(|line| !line.text.trim().is_empty());
@@ -821,7 +898,7 @@ fn parse_kugou_krc_text(content: &str) -> Result<Vec<LyricLine>, String> {
             continue;
         };
         let text = word_tag.replace_all(words, "").trim().to_owned();
-        raw_lines.push((start, text));
+        raw_lines.push((start, text, words));
     }
 
     let translations = language
@@ -831,7 +908,7 @@ fn parse_kugou_krc_text(content: &str) -> Result<Vec<LyricLine>, String> {
     let lines = raw_lines
         .into_iter()
         .enumerate()
-        .filter_map(|(index, (time_ms, text))| {
+        .filter_map(|(index, (time_ms, text, words))| {
             if text.is_empty() {
                 return None;
             }
@@ -840,7 +917,7 @@ fn parse_kugou_krc_text(content: &str) -> Result<Vec<LyricLine>, String> {
                 .and_then(|value| usable_translation(value))
                 .filter(|value| *value != text.trim())
                 .map(str::to_owned);
-            Some(LyricLine::new(time_ms, text, translation))
+            Some(LyricLine::timed(time_ms, words, translation))
         })
         .collect();
 
@@ -1604,6 +1681,15 @@ mod tests {
         assert_eq!(lines[1].translation.as_deref(), Some("第二句"));
     }
 
+    #[test]
+    fn timed_words_match_enhanced_lrc_and_krc() {
+        let a = parse_lrc_lines("[00:01]<00:01.00>甲<00:01.20>乙<00:02.00>");
+        let b = parse_kugou_krc_text("[1000,1000]<0,200,0>甲<200,800,0>乙").unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a[0].text, "甲乙");
+        assert_eq!(a[0].progress(1200, 2000), 0.5);
+        assert_eq!(a[0].progress(1600, 2000), 0.75);
+    }
     #[test]
     fn kugou_krc_preserves_first_line_after_bom_and_skips_invalid_headers() {
         let lines = parse_kugou_krc_text(

@@ -1,4 +1,6 @@
+import '../../../data/services/amll_settings.dart';
 import 'dart:async';
+import '../../../data/services/dav_service.dart';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -74,7 +76,9 @@ class PlayerViewModel extends ChangeNotifier {
     });
     _errorSubscription = this.playerService.errors.listen((error) {
       DiagnosticLog.record('播放器报告错误');
-      message = '播放失败：$error';
+      message = current?.source == TrackSource.webDav
+          ? '网络曲库播放失败，请检查连接和权限'
+          : '播放失败：$error';
       notifyListeners();
     });
   }
@@ -88,6 +92,28 @@ class PlayerViewModel extends ChangeNotifier {
   final LyricService lyricService;
   final FloatingLyricsService floatingLyricsService;
   final TrackDownloadService downloadService;
+  AmllSettings amll = const AmllSettings();
+  Future<void> _loadAmll() async {
+    final value = await AmllSettings.load();
+    if (!_disposed) {
+      amll = value;
+      notifyListeners();
+    }
+  }
+
+  Future<void> setAmll(AmllSettings value) async {
+    amll = value;
+    notifyListeners();
+    try {
+      await value.save();
+    } catch (_) {
+      if (!_disposed) {
+        message = '播放动画设置保存失败';
+        notifyListeners();
+      }
+    }
+  }
+
   List<Track> tracks = const [];
   List<Playlist> playlists = const [];
   List<MusicFolder> folders = const [];
@@ -169,7 +195,10 @@ class PlayerViewModel extends ChangeNotifier {
   bool get isAggregateSourceMode => selectedSource == null;
 
   List<String> downloadQualityValues(Track track) {
-    if (track.source == TrackSource.local) return const [];
+    if (track.source == TrackSource.webDav ||
+        track.source == TrackSource.local) {
+      return const [];
+    }
     final sourceKey = track.source.name;
     final candidates = selectedSource == null ? sources : [selectedSource!];
     final qualities = <String>{};
@@ -225,11 +254,13 @@ class PlayerViewModel extends ChangeNotifier {
       sources = await sourceRepository.loadSources();
       selectedSourceId = await sourceRepository.loadSelectedSourceId();
       await _loadSpatialAudioSetting();
-      songSourceFallback = await audioEffectSettingsStore.loadSongSourceFallback();
+      songSourceFallback = await audioEffectSettingsStore
+          .loadSongSourceFallback();
       unawaited(refreshPlatformPlaylists());
       unawaited(refreshRecentTracks());
       unawaited(_upgradeEmptyPlatformFavorites());
       unawaited(_loadLyricsStyle());
+      unawaited(_loadAmll());
     } on Object catch (error) {
       DiagnosticLog.failure('载入音乐数据', error);
       message = '载入音乐数据失败：$error';
@@ -577,8 +608,20 @@ class PlayerViewModel extends ChangeNotifier {
     return null;
   }
 
+  List<Track>? _directoryQueue;
+  Future<void> playDirectory(List<Track> songs, String path) async {
+    final known = {for (final t in tracks) t.id: t};
+    _directoryQueue = [for (final t in songs) known[t.id] ?? t];
+    await playTrack(_directoryQueue!.firstWhere((t) => t.uri == path));
+  }
+
   Future<void> playTrack(Track track) async {
-    DiagnosticLog.record('播放请求 ${track.source.name} ${playbackQuality.sourceValue}');
+    if (!(_directoryQueue?.any((t) => t.id == track.id) ?? false)) {
+      _directoryQueue = null;
+    }
+    DiagnosticLog.record(
+      '播放请求 ${track.source.name} ${playbackQuality.sourceValue}',
+    );
     final generation = ++_playGeneration;
     playbackPhase = PlaybackPhase.loading;
     isPlaying = false;
@@ -590,7 +633,9 @@ class PlayerViewModel extends ChangeNotifier {
     unawaited(_loadLyrics(track));
     unawaited(playerService.stop());
 
-    if (track.source != TrackSource.local && sources.isNotEmpty) {
+    if (track.source != TrackSource.webDav &&
+        track.source != TrackSource.local &&
+        sources.isNotEmpty) {
       final keys = _activeSourceKeys;
       if (keys.contains(track.source.name)) {
         if (await _resolveAndPlay(track, generation)) return;
@@ -650,10 +695,7 @@ class PlayerViewModel extends ChangeNotifier {
       if (generation != _playGeneration) return false;
       if (url.trim().isEmpty) throw StateError('音源未返回播放地址');
       return _tryPlay(
-        track.copyWith(
-          uri: url,
-          quality: '洛雪音源 · ${playbackQuality.label}',
-        ),
+        track.copyWith(uri: url, quality: '洛雪音源 · ${playbackQuality.label}'),
         generation,
       );
     } on Object catch (error) {
@@ -667,10 +709,13 @@ class PlayerViewModel extends ChangeNotifier {
   Future<bool> _tryPlay(Track track, int generation) async {
     var finalTrack = track;
     try {
-      if (_isNetworkUri(track.uri)) {
+      if (track.source != TrackSource.webDav && _isNetworkUri(track.uri)) {
         message = '正在下载整曲，请稍候...';
         notifyListeners();
-        final cachePath = await _cachePathIfReady(track, generation: generation);
+        final cachePath = await _cachePathIfReady(
+          track,
+          generation: generation,
+        );
         if (generation != _playGeneration) return false;
         if (cachePath != null) {
           finalTrack = track.copyWith(uri: cachePath);
@@ -680,7 +725,17 @@ class PlayerViewModel extends ChangeNotifier {
         }
       }
       if (generation != _playGeneration) return false;
-      await playerService.play(finalTrack);
+      if (track.source == TrackSource.webDav) {
+        final uri = await DavService.call(
+          'play',
+          id: track.sourceId!,
+          path: track.uri,
+        );
+        if (generation != _playGeneration) return false;
+        await playerService.play(track.copyWith(uri: uri));
+      } else {
+        await playerService.play(finalTrack);
+      }
       if (generation != _playGeneration) return false;
       DiagnosticLog.record('播放器已接受播放请求');
       playbackPhase = PlaybackPhase.ready;
@@ -694,7 +749,9 @@ class PlayerViewModel extends ChangeNotifier {
     } on Object catch (error) {
       if (generation != _playGeneration) return false;
       DiagnosticLog.failure('播放', error);
-      message = '播放失败：$error';
+      message = track.source == TrackSource.webDav
+          ? '网络曲库播放失败，请检查连接和权限'
+          : '播放失败：$error';
       return false;
     }
   }
@@ -791,6 +848,7 @@ class PlayerViewModel extends ChangeNotifier {
     notifyListeners();
     final track = current;
     if (track != null &&
+        track.source != TrackSource.webDav &&
         track.source != TrackSource.local &&
         track.uri.isNotEmpty) {
       await playTrack(track);
@@ -815,6 +873,11 @@ class PlayerViewModel extends ChangeNotifier {
   }
 
   Future<void> downloadTrackAtQuality(Track track, String quality) async {
+    if (track.source == TrackSource.webDav) {
+      message = "网络曲库仅支持在线播放";
+      notifyListeners();
+      return;
+    }
     final canResolveQuality =
         track.source != TrackSource.local &&
         (track.sourceId?.isNotEmpty ?? false);
@@ -873,6 +936,7 @@ class PlayerViewModel extends ChangeNotifier {
   Future<void> playNext() => _advance(auto: false);
 
   Future<void> playPrevious() async {
+    final tracks = _directoryQueue ?? this.tracks;
     if (tracks.isEmpty || current == null) return;
     final index = _currentIndex;
     if (index < 0) return;
@@ -889,6 +953,7 @@ class PlayerViewModel extends ChangeNotifier {
   }
 
   Future<void> _advance({required bool auto}) async {
+    final tracks = _directoryQueue ?? this.tracks;
     if (tracks.isEmpty || current == null) return;
     final index = _currentIndex;
     final Track? next;
@@ -916,6 +981,7 @@ class PlayerViewModel extends ChangeNotifier {
   }
 
   Track? _randomTrack(int exceptIndex) {
+    final tracks = _directoryQueue ?? this.tracks;
     if (tracks.isEmpty) return null;
     if (tracks.length == 1) return tracks.first;
     final candidates = [
@@ -929,14 +995,19 @@ class PlayerViewModel extends ChangeNotifier {
   Future<void> _replayCurrent() async {
     final track = current;
     if (track == null || track.uri.isEmpty) return;
+    if (track.source == TrackSource.webDav) {
+      await playTrack(track);
+      return;
+    }
     await playerService.seek(Duration.zero);
     await playerService.play(track);
     isPlaying = true;
     notifyListeners();
   }
 
-  int get _currentIndex =>
-      tracks.indexWhere((track) => track.id == current?.id);
+  int get _currentIndex => (_directoryQueue ?? tracks).indexWhere(
+    (track) => track.id == current?.id,
+  );
 
   Future<void> seek(double value) async {
     final maximum = playbackDuration.inMilliseconds;
@@ -1238,6 +1309,24 @@ class PlayerViewModel extends ChangeNotifier {
       message = '导入失败：$error';
     }
     notifyListeners();
+  }
+
+  Future<void> updateDav(String id, List<Track> items) async {
+    final incoming = {for (final t in items) t.id: t};
+    final next = <Track>[];
+    for (final t in tracks) {
+      if (t.source != TrackSource.webDav || t.sourceId != id) {
+        next.add(t);
+        continue;
+      }
+      final fresh = incoming.remove(t.id);
+      if (fresh != null) {
+        next.add(fresh.copyWith(isFavorite: t.isFavorite));
+      }
+    }
+    tracks = [...next, ...incoming.values];
+    await musicRepository.saveTracks(tracks);
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> importLocalAudio(List<String> paths) async {

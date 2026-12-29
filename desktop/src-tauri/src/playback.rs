@@ -128,13 +128,13 @@ impl Playback {
         song_source_fallback: bool,
     ) -> Result<u64, String> {
         if !song_source_fallback
-            && track.source != TrackSource::Local
+            && !matches!(track.source, TrackSource::Local | TrackSource::WebDav)
             && source::source_key(track.source).is_none()
         {
             return Err("该歌曲暂不支持整曲解析".to_owned());
         }
         if !song_source_fallback
-            && track.source != TrackSource::Local
+            && !matches!(track.source, TrackSource::Local | TrackSource::WebDav)
             && track.source_id.is_none()
             && legacy_kugou_song_id(&track).is_none()
         {
@@ -358,6 +358,42 @@ fn start(
         return;
     }
 
+    if track.source == TrackSource::WebDav {
+        let mut track = track;
+        let result = crate::network::media(&track, "play")
+            .and_then(|url| open_streaming_source(&url, false))
+            .and_then(|stream| {
+                if !is_current_request(shared, request_id) {
+                    return Ok(());
+                }
+                if player.is_none() {
+                    *player = Some(AudioPlayer::new()?);
+                }
+                let active = player.as_mut().unwrap();
+                let (volume, spatial, strength) = read_volume_and_spatial(shared);
+                active.set_volume(volume);
+                active.set_spatial_strength(strength);
+                active.set_spatial_audio_enabled(spatial);
+                if let Some(duration) = rodio::Source::total_duration(&stream) {
+                    track.duration_ms = duration.as_millis() as u64;
+                }
+                active.play_stream(stream)
+            });
+        if is_current_request(shared, request_id) {
+            if result.is_ok()
+                && let Some(active) = player.as_ref()
+            {
+                finish_start(track, active, shared, request_id)
+            } else {
+                fail(
+                    shared,
+                    request_id,
+                    "网络曲库播放失败，请检查连接、权限或音频格式",
+                )
+            }
+        }
+        return;
+    }
     // 匹配到平台信息的本地曲目保留平台 source/source_id 以便加载歌词，
     // 但只要 uri 指向已存在的本地文件，播放仍然优先读取曲库副本。
     if track.source == TrackSource::Local || is_existing_local_file(&track.uri) {
@@ -1181,6 +1217,9 @@ pub fn artwork_path(track: &Track, use_proxy: bool) -> Result<Option<std::path::
     let Some(uri) = track.artwork_uri.as_deref() else {
         return Ok(None);
     };
+    if track.source == TrackSource::WebDav && std::path::Path::new(uri).is_file() {
+        return Ok(Some(uri.into()));
+    }
     let cache_id = format!("{:?}-{}", track.source, track.id);
     download_artwork(uri, &cache_id, use_proxy).map(|path| Some(path.into()))
 }

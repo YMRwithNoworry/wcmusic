@@ -1,5 +1,6 @@
+import 'dart:async';
+import 'dart:ui' as ui;
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -48,6 +49,7 @@ class NowPlayingView extends StatelessWidget {
           children: [
             Positioned.fill(
               child: AnimatedSwitcher(
+                key: const ValueKey("amll-backdrop"),
                 duration: const Duration(milliseconds: 900),
                 child: _DynamicArtworkBackdrop(
                   key: ValueKey(track.id),
@@ -215,6 +217,12 @@ class _LyricsPanel extends StatefulWidget {
 
 class _LyricsPanelState extends State<_LyricsPanel> {
   bool _followPlayback = true;
+  Timer? _resume;
+  @override
+  void dispose() {
+    _resume?.cancel();
+    super.dispose();
+  }
 
   void _follow(GlobalKey key) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -227,7 +235,7 @@ class _LyricsPanelState extends State<_LyricsPanel> {
         duration: MediaQuery.disableAnimationsOf(anchor)
             ? Duration.zero
             : const Duration(milliseconds: 460),
-        curve: Curves.easeOutCubic,
+        curve: Curves.easeOutBack,
       );
     });
   }
@@ -255,6 +263,12 @@ class _LyricsPanelState extends State<_LyricsPanel> {
           children: [
             NotificationListener<UserScrollNotification>(
               onNotification: (notification) {
+                _resume?.cancel();
+                if (notification.direction == ScrollDirection.idle) {
+                  _resume = Timer(const Duration(seconds: 3), () {
+                    if (mounted) setState(() => _followPlayback = true);
+                  });
+                }
                 if (_followPlayback &&
                     notification.direction != ScrollDirection.idle) {
                   setState(() => _followPlayback = false);
@@ -290,6 +304,7 @@ class _LyricsPanelState extends State<_LyricsPanel> {
                           key: GlobalObjectKey(lines[i]),
                           line: lines[i],
                           active: current == i,
+                          distance: (current - i).abs(),
                           onTap: () {
                             setState(() => _followPlayback = true);
                             context.read<PlayerViewModel>().seek(
@@ -307,7 +322,10 @@ class _LyricsPanelState extends State<_LyricsPanel> {
                 right: 8,
                 bottom: 8,
                 child: IconButton.filledTonal(
-                  onPressed: () => setState(() => _followPlayback = true),
+                  onPressed: () {
+                    _resume?.cancel();
+                    setState(() => _followPlayback = true);
+                  },
                   tooltip: '跟随播放进度',
                   icon: const Icon(LucideIcons.locateFixed),
                 ),
@@ -324,11 +342,13 @@ class _LyricRow extends StatelessWidget {
     super.key,
     required this.line,
     required this.active,
+    required this.distance,
     required this.onTap,
   });
 
   final LyricLine line;
   final bool active;
+  final int distance;
   final VoidCallback onTap;
 
   @override
@@ -340,30 +360,45 @@ class _LyricRow extends StatelessWidget {
       fontWeight: FontWeight.w700,
       color: Colors.white,
     );
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: AnimatedOpacity(
-          opacity: active ? 1 : .42,
-          duration: const Duration(milliseconds: 300),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (active)
-                _KaraokeText(text: line.text, style: style)
-              else
-                Text(line.text, style: style),
-              if (translation != null && translation.isNotEmpty)
-                Text(
-                  translation,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    height: 1.45,
-                    color: Colors.white70,
-                  ),
-                ),
-            ],
+    final a = context.select((PlayerViewModel m) => m.amll);
+    final animate = a.motion && !MediaQuery.disableAnimationsOf(context);
+    final sigma = a.blur && !active ? math.min(distance * .55, 2.4) : 0.0;
+    return AnimatedScale(
+      scale: animate && !active ? 0.9 : 1.0,
+      alignment: Alignment.centerLeft,
+      curve: Curves.easeOutBack,
+      duration: Duration(
+        milliseconds: animate ? 320 + math.min(distance, 5) * 32 : 0,
+      ),
+      child: ImageFiltered(
+        enabled: sigma > 0,
+        imageFilter: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: AnimatedOpacity(
+              opacity: active ? 1 : .42,
+              duration: const Duration(milliseconds: 300),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (active && a.motion)
+                    _KaraokeText(text: line.text, style: style)
+                  else
+                    Text(line.text, style: style),
+                  if (translation != null && translation.isNotEmpty)
+                    Text(
+                      translation,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        height: 1.45,
+                        color: Colors.white70,
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -382,7 +417,9 @@ class _KaraokeText extends StatelessWidget {
     final progress = context.select((PlayerViewModel model) {
       final index = model.currentLyricIndex;
       if (index < 0) return 0.0;
-      final start = model.lyrics[index].time;
+      final line = model.lyrics[index];
+      if (line.words.isNotEmpty) return line.progress(model.position);
+      final start = line.time;
       final end = index + 1 < model.lyrics.length
           ? model.lyrics[index + 1].time
           : model.playbackDuration;
@@ -432,70 +469,153 @@ class _DynamicArtworkBackdrop extends StatefulWidget {
 }
 
 class _DynamicArtworkBackdropState extends State<_DynamicArtworkBackdrop>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 24),
-  );
-
-  late final Animation<double> _flowAnimation = CurvedAnimation(
-    parent: _controller,
-    curve: Curves.easeInOutSine,
-  );
-
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  static final _cache = <String, List<double>>{};
+  static final _program = ui.FragmentProgram.fromAsset('shaders/flow.frag');
+  static const fallback = [
+    .21,
+    .31,
+    .56,
+    .58,
+    .25,
+    .49,
+    .12,
+    .47,
+    .48,
+    .28,
+    .17,
+    .39,
+  ];
+  late final AnimationController clock;
+  final phase = ValueNotifier(0.0);
+  bool playing = false, staticMode = false, foreground = true;
+  int interval = 16666, last = 0;
+  double velocity = 0, speed = 1;
+  ui.FragmentShader? shader;
+  List<double> colors = fallback;
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _controller.stop();
-      _controller.value = .5;
-    } else if (!_controller.isAnimating) {
-      _controller.repeat(reverse: true);
+  void initState() {
+    super.initState();
+    clock = AnimationController(vsync: this, duration: const Duration(days: 1))
+      ..addListener(tick);
+    WidgetsBinding.instance.addObserver(this);
+    load();
+  }
+
+  Future<void> load() async {
+    try {
+      final program = await _program;
+      if (!mounted) return;
+      setState(() => shader = program.fragmentShader());
+      final url = widget.track.artworkUri;
+      if (url == null || url.isEmpty) return;
+      if (!_cache.containsKey(url)) {
+        final data = await ArtworkLoader().load(url);
+        final codec = await ui.instantiateImageCodec(
+          data,
+          targetWidth: 2,
+          targetHeight: 2,
+        );
+        final frame = await codec.getNextFrame();
+        codec.dispose();
+        final bytes = await frame.image.toByteData();
+        frame.image.dispose();
+        if (bytes == null) return;
+        if (_cache.length >= 40) _cache.remove(_cache.keys.first);
+        _cache[url] = [
+          for (int i = 0; i < 16; i++)
+            if (i % 4 != 3) bytes.getUint8(i) / 255,
+        ];
+      }
+      if (mounted) setState(() => colors = _cache[url]!);
+    } catch (_) {
+      /* 无封面或设备不支持着色器时保留主题配色。 */
+    }
+  }
+
+  void tick() {
+    final now = clock.lastElapsedDuration?.inMicroseconds ?? 0;
+    final elapsed = now - last;
+    if (elapsed < interval) return;
+    last = now;
+    final dt = math.min(elapsed / 1e6, .1);
+    velocity += ((playing ? 1 : 0) - velocity) * math.min(1, dt * 4);
+    phase.value += dt * speed * velocity * .36;
+    if (!playing && velocity < .01) clock.stop();
+  }
+
+  void sync() {
+    if (!foreground || staticMode) {
+      clock.stop();
+      return;
+    }
+    if (playing && !clock.isAnimating) {
+      last = 0;
+      clock.repeat();
     }
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    foreground = state == AppLifecycleState.resumed;
+    sync();
+  }
+
+  @override
   void dispose() {
-    _controller.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    clock.dispose();
+    phase.dispose();
+    shader?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return ClipRect(
-      child: AnimatedBuilder(
-        animation: _flowAnimation,
-        builder: (context, child) {
-          final phase = _flowAnimation.value;
-          return Transform.translate(
-            offset: Offset(-24 + phase * 48, 16 - phase * 32),
-            child: Transform.scale(
-              scale: 1.35 + phase * .10,
-              child: ImageFiltered(
-                imageFilter: ImageFilter.blur(
-                  sigmaX: 64 + phase * 8,
-                  sigmaY: 64 + phase * 8,
-                ),
-                child: child,
-              ),
-            ),
-          );
-        },
-        child: SizedBox.expand(
-          child:
-              widget.track.artworkUri == null ||
-                  widget.track.artworkUri!.isEmpty
-              ? OrganicArtwork(
-                  seed: widget.track.id,
-                  size: double.infinity,
-                  playing: true,
-                )
-              : RemoteArtwork(
-                  url: widget.track.artworkUri!,
-                  seed: widget.track.id,
-                ),
+    final a = context.select((PlayerViewModel m) => m.amll);
+    playing = context.select((PlayerViewModel m) => m.isPlaying);
+    speed = a.speed;
+    interval = a.quality == 2 ? 32000 : 15500;
+    staticMode =
+        !a.flow ||
+        a.quality == 3 ||
+        MediaQuery.disableAnimationsOf(context) ||
+        !TickerMode.valuesOf(context).enabled;
+    sync();
+    if (!a.flow) return const ColoredBox(color: Color(0xff242435));
+    if (shader == null) {
+      return const DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [Color(0xff3b457c), Color(0xff692e61)],
+          ),
         ),
+      );
+    }
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: _FlowPainter(shader!, colors, phase),
+        size: Size.infinite,
       ),
     );
   }
+}
+
+class _FlowPainter extends CustomPainter {
+  _FlowPainter(this.shader, this.colors, this.phase) : super(repaint: phase);
+  final ui.FragmentShader shader;
+  final List<double> colors;
+  final ValueNotifier<double> phase;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final values = [size.width, size.height, phase.value, ...colors];
+    for (int i = 0; i < values.length; i++) {
+      shader.setFloat(i, values[i]);
+    }
+    canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
+  }
+
+  @override
+  bool shouldRepaint(_FlowPainter old) =>
+      old.colors != colors || old.shader != shader;
 }

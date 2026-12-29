@@ -36,6 +36,7 @@ impl Track {
 #[serde(rename_all = "camelCase")]
 pub enum TrackSource {
     Local,
+    WebDav,
     Kw,
     Kg,
     Tx,

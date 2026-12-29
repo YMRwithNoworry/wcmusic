@@ -452,7 +452,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(NowPlayingView), findsOneWidget);
-    expect(find.byType(ImageFiltered), findsOneWidget);
+    expect(find.byKey(const ValueKey("amll-backdrop")), findsOneWidget);
     expect(find.byTooltip('关闭聚焦播放'), findsOneWidget);
     expect(find.byType(VolumeControl), findsOneWidget);
     expect(find.byType(PlaybackProgress), findsOneWidget);
