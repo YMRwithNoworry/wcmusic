@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:ui' as ui;
 import 'dart:math' as math;
 
@@ -186,7 +187,7 @@ class _FocusedPlayer extends StatelessWidget {
                 const FloatingLyricsButton(),
               ],
             ),
-            const VolumeControl(showLabel: false),
+            VolumeControl(showLabel: false, showMixer: Platform.isAndroid),
           ],
         );
         return Padding(

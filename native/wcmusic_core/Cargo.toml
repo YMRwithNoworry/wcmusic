@@ -7,6 +7,7 @@ edition = "2024"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+microfft = { version = "0.6", features = ["size-2048"] }
 md-5 = "0.10"
 flate2 = "1"
 encoding_rs = "0.8.35"
@@ -28,7 +29,11 @@ base64 = "0.22"
 roxmltree = "0.21"
 lofty = "0.22"
 
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.3.1"
+
 [dev-dependencies]
+jni-sys = "0.3.1"
 tempfile = "3.23.0"
 
 [patch.crates-io]

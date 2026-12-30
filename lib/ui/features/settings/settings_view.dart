@@ -8,6 +8,7 @@ import '../../core/app_theme_controller.dart';
 import '../../core/page_scaffold.dart';
 import '../player/player_view_model.dart';
 import 'feedback_dialog.dart';
+import '../player/mix_sheet.dart';
 import 'lyrics_style_controls.dart';
 
 class SettingsView extends StatefulWidget {
@@ -124,6 +125,15 @@ class _SettingsViewState extends State<SettingsView> {
                 title: const Text('歌曲换源'),
                 subtitle: const Text('原平台无法播放时，尝试其他平台的同名歌曲'),
               ),
+              if (isAndroid)
+                ListTile(
+                  title: const Text('多轨音效'),
+                  subtitle: Text(
+                    viewModel.mix.enabled ? '已开启 · 调节音量和声像' : '人声、鼓组、贝斯和其他伴奏',
+                  ),
+                  trailing: const Icon(Icons.tune),
+                  onTap: () => showMixSheet(context),
+                ),
               SwitchListTile(
                 value: viewModel.spatialAudioEnabled,
                 onChanged: viewModel.setSpatialAudioEnabled,

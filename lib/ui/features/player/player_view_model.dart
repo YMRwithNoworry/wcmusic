@@ -1,5 +1,6 @@
 import '../../../data/services/amll_settings.dart';
 import 'dart:async';
+import '../../../domain/models/multitrack.dart';
 import '../../../data/services/dav_service.dart';
 import 'dart:math';
 
@@ -76,6 +77,11 @@ class PlayerViewModel extends ChangeNotifier {
     });
     _errorSubscription = this.playerService.errors.listen((error) {
       DiagnosticLog.record('播放器报告错误');
+      if (error == mixUnavailable) {
+        message = error;
+        notifyListeners();
+        return;
+      }
       message = current?.source == TrackSource.webDav
           ? '网络曲库播放失败，请检查连接和权限'
           : '播放失败：$error';
@@ -131,6 +137,32 @@ class PlayerViewModel extends ChangeNotifier {
   double _volumeBeforeMute = .8;
   String? message;
   bool floatingLyricsEnabled = false;
+  Multitrack mix = const Multitrack();
+  Future<void> _saveMix = Future.value();
+
+  Future<void> setMix(Multitrack next) async {
+    final service = playerService;
+    if (service is! MultitrackPlayer) return;
+    mix = next;
+    notifyListeners();
+    try {
+      await (service as MultitrackPlayer).setMultitrack(next);
+    } on Object catch (error) {
+      message = '更新多轨音效失败：$error';
+      notifyListeners();
+    }
+  }
+
+  Future<void> saveMix() {
+    final current = mix;
+    return _saveMix = _saveMix
+        .then((_) => audioEffectSettingsStore.saveMix(current))
+        .catchError((Object error) {
+          message = '保存多轨音效失败：$error';
+          notifyListeners();
+        });
+  }
+
   bool spatialAudioEnabled = false;
   LyricsOverlayStyle lyricsStyle = const LyricsOverlayStyle();
   PlaybackMode playbackMode = PlaybackMode.listLoop;
@@ -254,6 +286,9 @@ class PlayerViewModel extends ChangeNotifier {
       sources = await sourceRepository.loadSources();
       selectedSourceId = await sourceRepository.loadSelectedSourceId();
       await _loadSpatialAudioSetting();
+      final initial = mix;
+      final saved = await audioEffectSettingsStore.loadMix();
+      if (identical(initial, mix)) await setMix(saved);
       songSourceFallback = await audioEffectSettingsStore
           .loadSongSourceFallback();
       unawaited(refreshPlatformPlaylists());

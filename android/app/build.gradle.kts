@@ -51,6 +51,7 @@ flutter {
 }
 
 dependencies {
+    implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.core:core-ktx:1.13.1")
 }
 

@@ -3,6 +3,9 @@ mod database;
 mod ffi;
 mod library;
 mod models;
+pub mod multitrack;
+#[cfg(any(target_os = "android", test))]
+mod android_mix;
 mod online_search;
 mod playlist;
 mod source;

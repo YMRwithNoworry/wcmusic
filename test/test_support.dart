@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:wcmusic/domain/models/multitrack.dart';
 
 import 'package:wcmusic/data/services/audio_effect_settings_store.dart';
 import 'package:wcmusic/data/services/player_service.dart';
@@ -49,7 +50,13 @@ const testLibraryTracks = <Track>[
   ),
 ];
 
-class FakePlayerService implements AudioPlayerService {
+class FakePlayerService implements AudioPlayerService, MultitrackPlayer {
+  Multitrack mix = const Multitrack();
+  @override
+  Future<void> setMultitrack(Multitrack value) async {
+    mix = value;
+  }
+
   Duration? soughtPosition;
   double? setVolumeValue;
   bool? spatialAudioEnabled;
@@ -112,6 +119,14 @@ class FakePlayerService implements AudioPlayerService {
 }
 
 class FakeAudioEffectSettingsStore implements AudioEffectSettingsStore {
+  Multitrack mix = const Multitrack();
+  @override
+  Future<Multitrack> loadMix() async => mix;
+  @override
+  Future<void> saveMix(Multitrack value) async {
+    mix = value;
+  }
+
   bool songSourceFallback = true;
 
   @override

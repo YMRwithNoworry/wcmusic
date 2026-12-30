@@ -1,9 +1,12 @@
 import 'dart:convert';
+import '../../domain/models/multitrack.dart';
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
 abstract interface class AudioEffectSettingsStore {
+  Future<Multitrack> loadMix();
+  Future<void> saveMix(Multitrack mix);
   Future<bool> loadSongSourceFallback();
   Future<void> saveSongSourceFallback(bool enabled);
   Future<bool> loadSpatialAudio();
@@ -11,6 +14,29 @@ abstract interface class AudioEffectSettingsStore {
 }
 
 class FileAudioEffectSettingsStore implements AudioEffectSettingsStore {
+  @override
+  Future<Multitrack> loadMix() async {
+    if (!_isFlutterTest) {
+      try {
+        final file = await _settingsFile('multitrack');
+        if (await file.exists()) {
+          return Multitrack.fromJson(jsonDecode(await file.readAsString()));
+        }
+      } on Object {
+        return const Multitrack();
+      }
+    }
+    return const Multitrack();
+  }
+
+  @override
+  Future<void> saveMix(Multitrack mix) async {
+    if (_isFlutterTest) return;
+    final file = await _settingsFile('multitrack');
+    await file.parent.create(recursive: true);
+    await file.writeAsString(jsonEncode(mix));
+  }
+
   bool get _isFlutterTest => Platform.environment['FLUTTER_TEST'] == 'true';
 
   @override

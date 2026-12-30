@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../../domain/models/playback_quality.dart';
 import '../../../domain/models/track.dart';
 import 'player_view_model.dart';
+import 'mix_sheet.dart';
 
 class PlaybackProgress extends StatelessWidget {
   const PlaybackProgress({
@@ -58,9 +59,14 @@ class PlaybackProgress extends StatelessWidget {
 }
 
 class VolumeControl extends StatelessWidget {
-  const VolumeControl({super.key, this.showLabel = true});
+  const VolumeControl({
+    super.key,
+    this.showLabel = true,
+    this.showMixer = false,
+  });
 
   final bool showLabel;
+  final bool showMixer;
 
   @override
   Widget build(BuildContext context) {
@@ -79,6 +85,17 @@ class VolumeControl extends StatelessWidget {
             onChanged: viewModel.setVolume,
           ),
         ),
+        if (showMixer)
+          IconButton(
+            tooltip: '多轨音效',
+            onPressed: () => showMixSheet(context),
+            icon: Icon(
+              Icons.tune,
+              color: viewModel.mix.enabled
+                  ? Theme.of(context).colorScheme.primary
+                  : null,
+            ),
+          ),
         if (showLabel)
           SizedBox(
             width: 42,
