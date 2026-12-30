@@ -25,14 +25,57 @@ impl Desktop {
         cx.notify();
     }
 
+    fn preview_spatial(&mut self, enabled: bool, strength: u32, cx: &mut Context<Self>) {
+        self.settings.spatial_audio_enabled = enabled;
+        self.settings.spatial_audio_strength = strength;
+        self.player.read(cx).set_spatial(enabled, strength);
+        cx.notify();
+    }
+
     pub(super) fn mixer_dialog(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let owner = cx.weak_entity();
         let toggle = owner.clone();
+        let spatial_toggle = owner.clone();
+        let spatial_slider = owner.clone();
+        let strength = self.settings.spatial_audio_strength;
+        let spatial = h_flex()
+            .gap_3()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("空间音效"))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Slider::new("mix-spatial-strength", strength as f64)
+                        .label("空间音效强度")
+                        .range(0., 100.)
+                        .step(5.)
+                        .on_change(move |value, _, cx| {
+                            let _ = spatial_slider.update(cx, |this, cx| {
+                                this.preview_spatial(true, value.round() as u32, cx);
+                            });
+                        }),
+                ),
+            )
+            .child(
+                div()
+                    .w(px(44.))
+                    .text_sm()
+                    .text_right()
+                    .child(format!("{strength}%")),
+            )
+            .child(
+                Switch::new("mix-spatial-enabled", self.settings.spatial_audio_enabled)
+                    .name("启用空间音效")
+                    .on_change(move |enabled, _, cx| {
+                        let _ = spatial_toggle.update(cx, |this, cx| {
+                            this.preview_spatial(enabled, this.settings.spatial_audio_strength, cx);
+                        });
+                    }),
+            );
         let mix = self.settings.multitrack;
         let mut body =
             v_flex()
                 .gap_3()
                 .text_color(cx.theme().colors.fg)
+                .child(spatial)
                 .child(
                     h_flex()
                         .justify_between()
@@ -184,22 +227,28 @@ impl Desktop {
             );
         }
         let reset = owner.clone();
-        Dialog::new("mix-dialog", "多轨音效", move |_, cx| {
+        Dialog::new("mix-dialog", "音效调节", move |_, cx| {
             let _ = owner.update(cx, |this, cx| {
                 this.mixer_open = false;
                 let mix = this.settings.multitrack;
-                this.state.update_settings(|s| s.multitrack = mix);
+                this.state.update_settings(|s| {
+                    s.multitrack = mix;
+                    s.spatial_audio_enabled = this.settings.spatial_audio_enabled;
+                    s.spatial_audio_strength = this.settings.spatial_audio_strength;
+                });
                 cx.notify();
             });
         })
-        .detail("从单声道或立体声实时估算声部，可能有串音。调整即试听，关闭面板后自动保存。")
+        .detail("拖动滑块即可试听，关闭面板自动保存。多轨音效实时估算声部，可能有串音。")
         .child(body)
         .action(move |_| {
             ActionButton::new("mix-reset", "恢复原声")
                 .variant(ButtonVariant::Outline)
                 .on_click(move |_, _, cx| {
-                    let _ =
-                        reset.update(cx, |this, cx| this.change_mix(cx, |m| *m = Mix::default()));
+                    let _ = reset.update(cx, |this, cx| {
+                        this.preview_spatial(false, this.settings.spatial_audio_strength, cx);
+                        this.change_mix(cx, |m| *m = Mix::default());
+                    });
                 })
         })
         .action(|close| {

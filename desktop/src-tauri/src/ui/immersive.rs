@@ -35,15 +35,21 @@ impl Layout {
                 .min(h * 0.065),
         }
     }
+    fn volume_width(&self) -> f32 {
+        // 五个 24px 按钮和五处间距，音量条使用剩余宽度。
+        (self.cover - 5. * (24. + CONTROL_GAP)).clamp(96., 168.)
+    }
+
     fn window(window: &Window) -> Self {
         let size = window.viewport_size();
         Self::new(size.width.as_f32(), size.height.as_f32())
     }
 }
 
+pub(super) const CONTROL_GAP: f32 = 6.;
+
 pub(super) fn volume_width(window: &Window) -> f32 {
-    // Four 24px buttons and four 12px gaps share the cover width.
-    (Layout::window(window).cover - 144.).clamp(96., 168.)
+    Layout::window(window).volume_width()
 }
 
 impl Desktop {
@@ -653,7 +659,7 @@ fn lyric_text(
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, Motion, Row, wrap};
+    use super::{CONTROL_GAP, Layout, Motion, Row, wrap};
     use crate::lyrics::{LyricLine, LyricWord};
     use std::time::{Duration, Instant};
 
@@ -699,6 +705,10 @@ mod tests {
         ] {
             let l = Layout::new(w, h);
             assert!((l.cover - cover).abs() < 0.1);
+            assert!(l.volume_width() + 5. * (24. + CONTROL_GAP) <= l.cover);
+            if w >= 1180. {
+                assert_eq!(l.volume_width(), 168.);
+            }
             assert!(l.cover < l.left && l.left + l.width < w);
             assert!(l.cover + 250. < h && l.width > l.font * 12.);
         }

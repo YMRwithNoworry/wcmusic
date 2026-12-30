@@ -2849,7 +2849,7 @@ impl Desktop {
         let extra = h_flex()
             .items_center()
             .gap_1()
-            .when(immersive, |v| v.gap_3())
+            .when(immersive, |v| v.gap(px(immersive::CONTROL_GAP)))
             .flex_shrink_0()
             .child(favorite_button)
             .child(
@@ -2921,6 +2921,22 @@ impl Desktop {
                             }),
                     ),
             )
+            .when(immersive, |row| {
+                let enabled = self.settings.multitrack.enabled || self.settings.spatial_audio_enabled;
+                let style = immersive::glass(cx);
+                row.child(
+                    Button::new("now-playing-effects")
+                        .small()
+                        .custom(if enabled {
+                            style.color(white().opacity(0.22))
+                        } else {
+                            style
+                        })
+                        .icon(IconName::SlidersHorizontal)
+                        .tooltip(if enabled { "调节音效（已开启）" } else { "调节音效" })
+                        .on_click(cx.listener(|this, _, _, cx| this.open_mixer(cx))),
+                )
+            })
             .child(
                 Button::new("mode")
                     .when(immersive, |v| v.custom(immersive::glass(cx)))
