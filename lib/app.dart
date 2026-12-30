@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'ui/core/app_theme.dart';
 import 'ui/core/app_theme_controller.dart';
 import 'ui/features/shell/music_shell.dart';
+import 'ui/features/player/player_view_model.dart';
 
 class WcMusicApp extends StatefulWidget {
   const WcMusicApp({super.key});
@@ -29,6 +30,13 @@ class _WcMusicAppState extends State<WcMusicApp> {
 
   @override
   Widget build(BuildContext context) {
+    final family = context.select((PlayerViewModel m) => m.appFont);
+    ThemeData withFont(ThemeData theme) => family == null
+        ? theme
+        : theme.copyWith(
+            textTheme: theme.textTheme.apply(fontFamily: family),
+            primaryTextTheme: theme.primaryTextTheme.apply(fontFamily: family),
+          );
     return ChangeNotifierProvider.value(
       value: _themeController,
       child: AnimatedBuilder(
@@ -36,8 +44,8 @@ class _WcMusicAppState extends State<WcMusicApp> {
         builder: (context, _) => MaterialApp(
           title: 'WCMusic',
           debugShowCheckedModeBanner: false,
-          theme: AppTheme.light,
-          darkTheme: AppTheme.dark,
+          theme: withFont(AppTheme.light),
+          darkTheme: withFont(AppTheme.dark),
           themeMode: _themeController.mode,
           home: const MusicShell(),
         ),

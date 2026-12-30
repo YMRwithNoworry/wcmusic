@@ -60,6 +60,7 @@ class _StartupState extends State<_Startup> {
       playerService: widget.playerService,
     );
     _initialLoad = _viewModel.load();
+    if (Platform.isAndroid) unawaited(_viewModel.restoreFonts());
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       DiagnosticLog.record('首帧完成');
       await _finishStartup();

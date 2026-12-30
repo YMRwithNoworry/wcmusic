@@ -355,7 +355,12 @@ class _LyricRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final translation = line.translation?.trim();
-    const style = TextStyle(
+    final family = context.select(
+      (PlayerViewModel m) =>
+          m.lyricsFont ?? (m.appFont == null ? null : 'Segoe UI'),
+    );
+    final style = TextStyle(
+      fontFamily: family,
       fontSize: 23,
       height: 1.35,
       fontWeight: FontWeight.w700,
@@ -391,7 +396,8 @@ class _LyricRow extends StatelessWidget {
                   if (translation != null && translation.isNotEmpty)
                     Text(
                       translation,
-                      style: const TextStyle(
+                      style: TextStyle(
+                        fontFamily: family,
                         fontSize: 15,
                         height: 1.45,
                         color: Colors.white70,

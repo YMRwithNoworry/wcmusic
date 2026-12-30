@@ -38,6 +38,7 @@ dependencies:
   provider: ^6.1.5+1
   audio_service: ^0.18.19
   audio_session: ^0.2.4
+  crypto: ^3.0.7
   file_selector: ^1.1.0
   json5: ^0.8.2
   media_kit: ^1.2.6

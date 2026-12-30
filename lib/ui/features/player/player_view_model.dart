@@ -1,5 +1,6 @@
 import '../../../data/services/amll_settings.dart';
 import 'dart:async';
+import '../../../data/services/font_library.dart';
 import '../../../domain/models/multitrack.dart';
 import '../../../data/services/dav_service.dart';
 import 'dart:math';
@@ -39,7 +40,9 @@ class PlayerViewModel extends ChangeNotifier {
     FloatingLyricsService? floatingLyricsService,
     TrackDownloadService? downloadService,
     AudioEffectSettingsStore? audioEffectSettingsStore,
-  }) : onlineSearchService =
+    FontLibrary? fontLibrary,
+  }) : fonts = fontLibrary ?? FontLibrary(),
+       onlineSearchService =
            onlineSearchService ?? MultiSourceOnlineSearchService(),
        playerService = playerService ?? PlayerService(),
        audioEffectSettingsStore =
@@ -87,6 +90,43 @@ class PlayerViewModel extends ChangeNotifier {
           : '播放失败：$error';
       notifyListeners();
     });
+  }
+
+  final FontLibrary fonts;
+  String? get appFont => fonts.selected(FontTarget.app)?.family;
+  String? get lyricsFont => fonts.selected(FontTarget.lyrics)?.family;
+  LyricsOverlayStyle get _overlayStyle {
+    final font = fonts.selected(FontTarget.lyrics);
+    return font == null
+        ? lyricsStyle
+        : lyricsStyle.copyWith(fontFamily: font.path);
+  }
+
+  Future<void> restoreFonts() async {
+    await fonts.restore();
+    if (_fontsDisposed) return;
+    notifyListeners();
+    if (floatingLyricsEnabled) await _refreshOverlayFont();
+  }
+
+  Future<void> _refreshOverlayFont() async {
+    try {
+      await floatingLyricsService.setStyle(_overlayStyle);
+    } on Object catch (error) {
+      if (_fontsDisposed) return;
+      message = '更新悬浮歌词字体失败：$error';
+      notifyListeners();
+    }
+  }
+
+  bool _fontsDisposed = false;
+  Future<void> selectFont(FontTarget target, LocalFont? font) async {
+    await fonts.select(target, font);
+    if (_fontsDisposed) return;
+    notifyListeners();
+    if (target == FontTarget.lyrics && floatingLyricsEnabled) {
+      await _refreshOverlayFont();
+    }
   }
 
   final MusicRepository musicRepository;
@@ -1111,7 +1151,7 @@ class PlayerViewModel extends ChangeNotifier {
         floatingLyricsEnabled = value;
         message = value ? '歌词浮层已开启' : '歌词浮层已关闭';
         if (value) {
-          await floatingLyricsService.setStyle(lyricsStyle);
+          await floatingLyricsService.setStyle(_overlayStyle);
           final track = current;
           if (track == null) {
             await floatingLyricsService.update(
@@ -1156,7 +1196,7 @@ class PlayerViewModel extends ChangeNotifier {
     lyricsStyle = style;
     notifyListeners();
     try {
-      await floatingLyricsService.setStyle(style);
+      await floatingLyricsService.setStyle(_overlayStyle);
       await floatingLyricsService.saveStyle(style);
       _syncLyrics(position);
     } on Object catch (error) {
@@ -1462,6 +1502,7 @@ class PlayerViewModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    _fontsDisposed = true;
     _disposed = true;
     _playGeneration++;
     for (final entry in _playbackTimeouts.entries.toList()) {

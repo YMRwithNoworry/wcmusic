@@ -8,6 +8,7 @@ import '../../core/app_theme_controller.dart';
 import '../../core/page_scaffold.dart';
 import '../player/player_view_model.dart';
 import 'feedback_dialog.dart';
+import 'font_picker.dart';
 import '../player/mix_sheet.dart';
 import 'lyrics_style_controls.dart';
 
@@ -154,6 +155,7 @@ class _SettingsViewState extends State<SettingsView> {
           _SettingSection(
             title: '外观与辅助功能',
             children: [
+              if (isAndroid) const FontSettings(),
               SwitchListTile(
                 value: _reduceMotion,
                 onChanged: (value) => setState(() => _reduceMotion = value),

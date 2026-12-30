@@ -324,6 +324,10 @@ private class LyricsOverlayView(
     private var animationStart = 0L
     private val animationDuration = 360L
 
+    private var fontKey: String? = null
+    private var normalFont = Typeface.DEFAULT
+    private var boldFont = Typeface.DEFAULT_BOLD
+
     init {
         setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         applyStyle(style)
@@ -331,7 +335,15 @@ private class LyricsOverlayView(
 
     fun applyStyle(next: OverlayStyle) {
         style = next
-        textPaint.typeface = Typeface.create(style.fontFamily, Typeface.NORMAL)
+        if (fontKey != next.fontFamily) {
+            fontKey = next.fontFamily
+            normalFont = runCatching {
+                if (next.fontFamily.startsWith("/")) Typeface.createFromFile(next.fontFamily)
+                else Typeface.create(next.fontFamily, Typeface.NORMAL)
+            }.getOrDefault(Typeface.DEFAULT)
+            boldFont = Typeface.create(normalFont, Typeface.BOLD)
+        }
+        textPaint.typeface = normalFont
         background = if (style.opacity <= 0f) {
             null
         } else {
@@ -382,10 +394,10 @@ private class LyricsOverlayView(
         val x = width / 2f
         val horizontalPadding = 16f * density
         val maxWidth = (width - horizontalPadding * 2).coerceAtLeast(1f)
+        textPaint.typeface = boldFont
         val primary = fitText(content[activeIndex], maxWidth, baseSize)
         textPaint.textAlign = align
         textPaint.textSize = primary.second
-        textPaint.typeface = Typeface.create(style.fontFamily, Typeface.BOLD)
         textPaint.color = Color.rgb(Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
         val primaryBaseline = centerY - (textPaint.ascent() + textPaint.descent()) / 2f
         canvas.drawText(primary.first, x, primaryBaseline, textPaint)
@@ -400,9 +412,9 @@ private class LyricsOverlayView(
         }
         if (translation.isNotBlank()) {
             val translationSize = (primary.second * 0.58f).coerceAtLeast(12f * density)
+            textPaint.typeface = normalFont
             val translated = fitText(translation, maxWidth, translationSize)
             textPaint.textSize = translated.second
-            textPaint.typeface = Typeface.create(style.fontFamily, Typeface.NORMAL)
             textPaint.color = Color.argb(190, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
             val translationBaseline = primaryBaseline - textPaint.ascent() + 4f * density
             canvas.drawText(translated.first, x, translationBaseline, textPaint)
