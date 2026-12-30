@@ -25,6 +25,7 @@ impl AppState {
             settings.spatial_audio_enabled,
             settings.spatial_audio_strength,
         );
+        playback.set_mix(settings.multitrack);
         Self {
             settings: Mutex::new(settings),
             playback: Mutex::new(playback),

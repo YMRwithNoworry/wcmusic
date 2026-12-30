@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use spatial::SpatialSource;
 pub(crate) mod adaptive;
+pub(crate) mod multitrack;
 mod prefetch;
 
 use rodio::source::SeekError;
@@ -506,6 +507,7 @@ pub struct AudioPlayer {
     upgrades: Option<Arc<adaptive::Upgrades>>,
     sink: Option<Arc<Sink>>,
     silence_us: Arc<AtomicU64>,
+    mix: multitrack::Control,
     spatial_audio_enabled: Arc<AtomicBool>,
     spatial_strength: Arc<AtomicU32>,
     volume: VolumeMemory,
@@ -520,6 +522,7 @@ impl AudioPlayer {
             upgrades: None,
             sink: None,
             silence_us: Arc::default(),
+            mix: Default::default(),
             spatial_audio_enabled: Arc::new(AtomicBool::new(false)),
             spatial_strength: Arc::new(AtomicU32::new(100)),
             volume: VolumeMemory::new(),
@@ -544,10 +547,15 @@ impl AudioPlayer {
         self.start_source(source);
     }
 
+    pub fn set_mix(&mut self, control: multitrack::Control) {
+        self.mix = control;
+    }
+
     fn start_source(&mut self, source: impl Source + Send + 'static) {
         let (sink, queue) = Sink::new();
         // 新 sink 默认音量是 1.0，先把用户设置的音量套上再出声。
         self.volume.apply_to(&sink);
+        let source = multitrack::Mixer::new(source, self.mix.clone());
         let spatial = SpatialSource::new(source, Arc::clone(&self.spatial_audio_enabled))
             .with_strength(Arc::clone(&self.spatial_strength));
         self.silence_us = Arc::default();

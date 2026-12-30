@@ -44,6 +44,7 @@ pub struct PlaybackSnapshot {
 
 /// 播放线程与前端共享的状态。
 struct Shared {
+    mix: crate::audio::multitrack::Control,
     last_successful_script: Option<usize>,
     request_id: u64,
     current: Option<Track>,
@@ -90,6 +91,7 @@ pub struct Playback {
 impl Playback {
     pub fn new(volume: f32, spatial: bool, spatial_strength: u32) -> Self {
         let shared = Arc::new(Mutex::new(Shared {
+            mix: Default::default(),
             last_successful_script: None,
             request_id: 0,
             current: None,
@@ -212,6 +214,14 @@ impl Playback {
             shared.volume = volume;
         }
         let _ = self.send(Command::SetVolume(volume));
+    }
+
+    pub fn set_mix(&self, mix: crate::audio::multitrack::Mix) {
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mix
+            .set(mix);
     }
 
     pub fn set_spatial(&self, enabled: bool, strength: u32) {
@@ -380,7 +390,7 @@ fn start(
                     return Ok(());
                 }
                 if player.is_none() {
-                    *player = Some(AudioPlayer::new()?);
+                    *player = Some(new_player(shared)?);
                 }
                 let active = player.as_mut().unwrap();
                 let (volume, spatial, strength) = read_volume_and_spatial(shared);
@@ -424,7 +434,7 @@ fn start(
             })
             .and_then(|bytes| {
                 if player.is_none() {
-                    *player = Some(AudioPlayer::new()?);
+                    *player = Some(new_player(shared)?);
                 }
                 let active = player
                     .as_mut()
@@ -496,7 +506,7 @@ fn start(
                 }
                 // 播放器按需创建：解析失败时无需占用设备。
                 if player.is_none() {
-                    match AudioPlayer::new() {
+                    match new_player(shared) {
                         Ok(created) => *player = Some(created),
                         Err(error) => {
                             fail(shared, request_id, &error);
@@ -1119,7 +1129,7 @@ fn resolve_with_fallback(
         match rx.recv_timeout(TICK) {
             Ok(Ok((chosen, source))) => {
                 if player.is_none() {
-                    *player = Some(AudioPlayer::new().map_err(ResolveFailure::Message)?);
+                    *player = Some(new_player(shared).map_err(ResolveFailure::Message)?);
                 }
                 let active = player
                     .as_mut()
@@ -1187,6 +1197,12 @@ fn fail(shared: &Arc<Mutex<Shared>>, request_id: u64, message: &str) {
         state.finished = false;
         state.error = Some(message.to_owned());
     });
+}
+
+fn new_player(shared: &Arc<Mutex<Shared>>) -> Result<AudioPlayer, String> {
+    let mut player = AudioPlayer::new()?;
+    player.set_mix(shared.lock().unwrap_or_else(|e| e.into_inner()).mix.clone());
+    Ok(player)
 }
 
 fn read_volume_and_spatial(shared: &Arc<Mutex<Shared>>) -> (f32, bool, u32) {

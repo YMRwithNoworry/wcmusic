@@ -25,6 +25,7 @@ wcmusic_core = { path = "../../native/wcmusic_core" }
 rodio = { version = "0.21.1", default-features = false, features = [
     "playback", "hound", "claxon", "lewton", "mp3", "mp4", "symphonia-alac",
 ] }
+microfft = { version = "0.6", features = ["size-2048"] }
 fundsp = { version = "0.23", default-features = false, features = ["std"] }
 # 封面缩略图：落盘前把平台给的巨图缩到显示尺寸。
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

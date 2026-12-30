@@ -483,6 +483,22 @@ impl Desktop {
                     cx,
                 ),
                 setting_row(
+                    "多轨音效",
+                    Some("实时调整人声、鼓组、贝斯和其他伴奏的音量与声像"),
+                    Button::new(
+                        "mix-open",
+                        if settings.multitrack.enabled {
+                            "已开启 · 调音台…"
+                        } else {
+                            "调音台…"
+                        },
+                    )
+                    .variant(ButtonVariant::Outline)
+                    .size(ControlSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_mixer(cx))),
+                    cx,
+                ),
+                setting_row(
                     "空间音频",
                     Some("双耳空间化：拓宽、串扰、早期反射与房间混响"),
                     Switch::new("spatial-audio", settings.spatial_audio_enabled)

@@ -215,6 +215,7 @@ pub struct AppSettings {
     pub flow_speed: f32,
     pub flow_quality: usize,
     pub dark_theme: bool,
+    pub multitrack: crate::audio::multitrack::Mix,
     pub spatial_audio_enabled: bool,
     pub spatial_audio_strength: u32,
     pub lyrics_enabled: bool,
@@ -257,6 +258,7 @@ impl Default for AppSettings {
             flow_speed: 1.,
             flow_quality: 0,
             dark_theme: false,
+            multitrack: Default::default(),
             spatial_audio_enabled: false,
             spatial_audio_strength: 100,
             lyrics_enabled: false,
@@ -349,6 +351,7 @@ impl AppSettings {
         settings.quality_index = settings.quality_index.min(2);
         settings.volume = finite_setting(settings.volume, 0.0, 1.0, 1.0);
         settings.volume_before_mute = finite_setting(settings.volume_before_mute, 0.0, 1.0, 1.0);
+        settings.multitrack.clamp();
         settings.lyrics.clamp();
         // 旧版默认字体是「Microsoft YaHei UI」，上一版改为 MiSans；
         // 只迁移仍停留在这两个默认值的配置，用户选择的其他字体保持不变。
@@ -776,6 +779,24 @@ mod tests {
     }
 
     #[test]
+    fn multitrack_persisted_values_are_bounded() {
+        let path = temp_path("multi");
+        let mut s = AppSettings::default();
+        s.multitrack.enabled = true;
+        s.multitrack.levels = [30, 90, 230, 0];
+        s.multitrack.pan = [-120, 100, 30, -10];
+        s.multitrack.muted[1] = true;
+        s.multitrack.solo = Some(9);
+        s.save_to(&path).unwrap();
+        let loaded = AppSettings::load_from(Some(&path)).unwrap().multitrack;
+        assert!(loaded.enabled && loaded.muted[1]);
+        assert_eq!(loaded.pan, [-100, 100, 30, -10]);
+        assert_eq!(loaded.levels, [30, 90, 150, 0]);
+        assert_eq!(loaded.solo, None);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn spatial_audio_setting_round_trips_in_both_states() {
         for enabled in [false, true] {
             let settings = AppSettings {
@@ -798,6 +819,7 @@ mod tests {
         assert!(settings.dark_theme);
         assert!(!settings.aggregate_sources);
         assert!(settings.song_source_fallback);
+        assert!(!settings.multitrack.enabled);
         assert!(!settings.spatial_audio_enabled);
         assert_eq!(settings.spatial_audio_strength, 100);
     }

@@ -187,7 +187,7 @@ impl Desktop {
             .bg(rgb(0x222332))
             .text_color(white())
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
+                if event.keystroke.key == "escape" && !this.mixer_open {
                     this.return_from_now_playing(cx);
                 }
             }))
@@ -224,6 +224,7 @@ impl Desktop {
                             .on_close(self.platform.close_main_handler()),
                     ),
             )
+            .when(self.mixer_open, |v| v.child(self.mixer_dialog(cx)))
     }
 }
 

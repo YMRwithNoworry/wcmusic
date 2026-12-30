@@ -28,6 +28,7 @@ use crate::{VERSION, online, playback};
 mod controls;
 mod fluid;
 mod immersive;
+mod mixer;
 mod network_library;
 mod overlay;
 mod platform;
@@ -164,6 +165,7 @@ pub(super) struct Desktop {
     request_revision: u64,
     focus: FocusHandle,
     seek_dragging: bool,
+    mixer_open: bool,
     seek_preview: Option<f64>,
     request: Option<Task<()>>,
     download_task: Option<Task<()>>,
@@ -304,6 +306,7 @@ impl Desktop {
             request_revision: 0,
             focus: cx.focus_handle(),
             seek_dragging: false,
+            mixer_open: false,
             seek_preview: None,
             _player_subscription: player_subscription,
             _platform_task: platform_task,
@@ -631,7 +634,11 @@ impl Desktop {
 
     fn mouse_scroll_controller(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let desktop = cx.weak_entity();
-        let regions = self.visible_mouse_scroll_regions();
+        let regions = if self.mixer_open {
+            vec![]
+        } else {
+            self.visible_mouse_scroll_regions()
+        };
 
         canvas(
             |_, _, _| {},
@@ -2678,8 +2685,19 @@ impl Desktop {
         let mute = cx.weak_entity();
         let lower = mute.clone();
         let raise = mute.clone();
+        let mixer = mute.clone();
         let spatial = mute.clone();
         let audio_menu = Menu::new()
+            .item(
+                MenuItem::new(if self.settings.multitrack.enabled {
+                    "多轨音效（已开启）…"
+                } else {
+                    "多轨音效…"
+                })
+                .on_click(move |_, cx| {
+                    let _ = mixer.update(cx, |this, cx| this.open_mixer(cx));
+                }),
+            )
             .item(
                 MenuItem::new(if snapshot.volume > 0.0 {
                     "静音"
@@ -3208,6 +3226,7 @@ impl Render for Desktop {
                     .child(self.render_content(window, cx)),
             )
             .child(self.render_player_bar(window, cx))
+            .when(self.mixer_open, |v| v.child(self.mixer_dialog(cx)))
             .into_any_element()
     }
 }

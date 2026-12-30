@@ -5994,6 +5994,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "microfft",
  "raw-window-handle",
  "regex",
  "rodio",
