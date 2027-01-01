@@ -881,7 +881,10 @@ impl Desktop {
                                 this.search_results = items;
                                 this.status = None;
                             }
-                            Err(error) => this.status = Some(error),
+                            Err(error) => {
+                                this.search_results.clear();
+                                this.status = Some(error);
+                            }
                         }
                     }
                     this.busy = false;
@@ -2062,7 +2065,7 @@ impl Desktop {
                 )
             })
             .children(self.track_rows(&self.search_results, "search", cx))
-            .when(self.search_results.is_empty() && !self.busy, |view| {
+            .when(self.search_results.is_empty() && !self.busy && self.status.is_none(), |view| {
                 view.child(
                     div()
                         .py_4()

@@ -7,6 +7,68 @@ import 'package:wcmusic/data/services/online_search_service.dart';
 import 'package:wcmusic/domain/models/track.dart';
 
 void main() {
+  test('QQ 仅首页在 2001 时使用单曲建议，正常空结果不触发备用请求', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var code = 2001;
+    var calls = 0;
+    server.listen((request) async {
+      await request.drain<void>();
+      request.response.headers.contentType = ContentType.json;
+      if (request.uri.path == '/suggest') {
+        calls++;
+        expect(request.uri.queryParameters['key'], '测试');
+        request.response.write(
+          jsonEncode({
+            'code': 0,
+            'data': {
+              'song': {
+                'itemlist': [
+                  {'mid': 'MID7', 'name': '测试', 'singer': '歌手', 'id': '42'},
+                  {'mid': 'MID8', 'name': '测试二', 'singer': '歌手'},
+                ],
+              },
+            },
+          }),
+        );
+      } else {
+        request.response.write(
+          jsonEncode({
+            'code': 0,
+            'music.search.SearchCgiService': {
+              'code': code,
+              'data': {
+                'body': {
+                  'song': {'list': []},
+                },
+              },
+            },
+          }),
+        );
+      }
+      await request.response.close();
+    });
+    final host = 'http://127.0.0.1:${server.port}';
+    final service = MultiSourceOnlineSearchService(
+      qqSearchEndpoint: Uri.parse('$host/search'),
+      qqSuggestionsEndpoint: Uri.parse('$host/suggest'),
+    );
+    Future<List<Track>> search(int page) => service.search(
+      '测试',
+      channel: OnlineSearchChannel.qqMusic,
+      page: page,
+      limit: 1,
+    );
+    final tracks = await search(1);
+    expect(tracks.single.sourceId, 'MID7');
+    expect(tracks.single.artist, '歌手');
+    expect(tracks.single.source, TrackSource.tx);
+    await expectLater(search(2), throwsA(isA<HttpException>()));
+    code = 0;
+    expect(await search(1), isEmpty);
+    expect(calls, 1);
+  });
+
   test('searches Kuwo and maps its source id', () async {
     final server = await _jsonServer({
       'abslist': [

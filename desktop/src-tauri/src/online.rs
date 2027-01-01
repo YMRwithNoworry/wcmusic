@@ -15,6 +15,7 @@ use wcmusic_core::{
 fn flatten<T>(result: Result<T, OnlineSearchError>) -> Result<T, String> {
     result.map_err(|error| {
         crate::diagnostics::record(match error {
+            OnlineSearchError::QqSearch(_) => "QQ 音乐搜索服务异常",
             OnlineSearchError::Network(_) => "在线服务请求失败",
             OnlineSearchError::InvalidResponse(_) => "在线服务返回格式异常",
         });

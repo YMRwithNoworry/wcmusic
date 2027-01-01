@@ -59,6 +59,7 @@ class MultiSourceOnlineSearchService implements OnlineSearchService {
     Uri? kuwoSearchEndpoint,
     Uri? kugouSearchEndpoint,
     Uri? qqSearchEndpoint,
+    Uri? qqSuggestionsEndpoint,
     Uri? neteaseSearchEndpoint,
     Uri? playlistEndpoint,
     Uri? playlistDetailEndpoint,
@@ -88,9 +89,11 @@ class MultiSourceOnlineSearchService implements OnlineSearchService {
        _kugouSearchEndpoint =
            kugouSearchEndpoint ??
            Uri.https('songsearch.kugou.com', '/song_search_v2'),
+       _qqSuggestionsEndpoint =
+           qqSuggestionsEndpoint ??
+           Uri.https('c.y.qq.com', '/splcloud/fcgi-bin/smartbox_new.fcg'),
        _qqSearchEndpoint =
-           qqSearchEndpoint ??
-           Uri.https('u.y.qq.com', '/cgi-bin/musicu.fcg'),
+           qqSearchEndpoint ?? Uri.https('u.y.qq.com', '/cgi-bin/musicu.fcg'),
        _neteaseSearchEndpoint =
            neteaseSearchEndpoint ??
            Uri.https('music.163.com', '/api/search/get'),
@@ -129,6 +132,7 @@ class MultiSourceOnlineSearchService implements OnlineSearchService {
   final Uri _kuwoSearchEndpoint;
   final Uri _kugouSearchEndpoint;
   final Uri _qqSearchEndpoint;
+  final Uri _qqSuggestionsEndpoint;
   final Uri _neteaseSearchEndpoint;
   final Uri _playlistEndpoint;
   final Uri _playlistDetailEndpoint;
@@ -286,6 +290,32 @@ class MultiSourceOnlineSearchService implements OnlineSearchService {
     final response = decoded is Map
         ? decoded['music.search.SearchCgiService']
         : null;
+    // 外层成功时，搜索服务仍可能返回 2001 和空列表。单曲建议没有分页。
+    for (final result in [decoded, response]) {
+      if (result is! Map || !result.containsKey('code')) continue;
+      final code = _integer(result['code']);
+      if (code == 0) continue;
+      if (code == 2001 && page == 1) {
+        final suggestions = await _getJson(
+          _qqSuggestionsEndpoint.replace(
+            queryParameters: {'key': keyword, 'format': 'json'},
+          ),
+        );
+        if (suggestions is Map && _integer(suggestions['code']) == 0) {
+          final data = suggestions['data'];
+          final song = data is Map ? data['song'] : null;
+          final items = song is Map ? song['itemlist'] : null;
+          if (items is List) {
+            final tracks = _qqTracks(items);
+            if (tracks.isNotEmpty) {
+              return tracks.take(limit.clamp(1, 50)).toList();
+            }
+          }
+        }
+      }
+      if (code == null) throw const FormatException('QQ 音乐搜索状态异常');
+      throw HttpException('QQ 音乐搜索暂时不可用（错误码 $code），请稍后重试');
+    }
     final data = response is Map ? response['data'] : null;
     final body = data is Map ? data['body'] : null;
     final song = body is Map ? body['song'] : null;
@@ -293,13 +323,15 @@ class MultiSourceOnlineSearchService implements OnlineSearchService {
     if (values is! List) {
       throw const FormatException('QQ 音乐返回了无法识别的数据');
     }
+    return _qqTracks(values);
+  }
+
+  List<Track> _qqTracks(List<dynamic> values) {
     final tracks = <Track>[];
     for (final value in values) {
       if (value is! Map) continue;
       final sourceId = _text(value['songmid'] ?? value['mid'] ?? value['id']);
-      final title = _text(
-        value['songname'] ?? value['name'] ?? value['title'],
-      );
+      final title = _text(value['songname'] ?? value['name'] ?? value['title']);
       final singers = value['singer'];
       final artist = singers is List
           ? singers
@@ -307,7 +339,7 @@ class MultiSourceOnlineSearchService implements OnlineSearchService {
                 .map((item) => _text(item['name']))
                 .whereType<String>()
                 .join(' / ')
-          : null;
+          : _text(singers);
       if (sourceId == null ||
           title == null ||
           artist == null ||

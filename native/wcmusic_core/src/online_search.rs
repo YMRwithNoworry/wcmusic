@@ -82,6 +82,8 @@ pub enum OnlineSearchError {
     Network(String),
     #[error("{0}返回了无法识别的数据")]
     InvalidResponse(&'static str),
+    #[error("QQ 音乐搜索暂时不可用（错误码 {0}），请稍后重试")]
+    QqSearch(i64),
 }
 
 pub fn search_online(
@@ -103,7 +105,8 @@ pub fn search_online_with_proxy(
         return Ok(Vec::new());
     }
 
-    let limit = limit.clamp(1, 50).to_string();
+    let max_tracks = limit.clamp(1, 50);
+    let limit = max_tracks.to_string();
     let params = match channel {
         OnlineSearchChannel::Kuwo => vec![
             ("all", keyword.to_owned()),
@@ -136,8 +139,40 @@ pub fn search_online_with_proxy(
 
     with_direct_fallback(use_proxy, |proxy| {
         let body = search_request(&params, channel, proxy)?;
-        parse_search_body(channel, &body)
+        match parse_search_body(channel, &body) {
+            // 主搜索暂不可用时，只取 QQ 自己的单曲建议，保留可播放的 mid。
+            Err(error @ OnlineSearchError::QqSearch(2001)) => {
+                let suggestions = request_json_once(
+                    "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg",
+                    &[("key", keyword.to_owned()), ("format", "json".to_owned())],
+                    channel.referer(),
+                    proxy,
+                    false,
+                )?;
+                let tracks = qq_suggestions(&suggestions, max_tracks);
+                if tracks.is_empty() {
+                    Err(error)
+                } else {
+                    Ok(tracks)
+                }
+            }
+            result => result,
+        }
     })
+}
+
+fn qq_suggestions(value: &Value, limit: usize) -> Vec<Track> {
+    if integer(value.get("code")) != Some(0) {
+        return vec![];
+    }
+    value
+        .pointer("/data/song/itemlist")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(parse_qq)
+        .take(limit)
+        .collect()
 }
 
 fn with_direct_fallback<T>(
@@ -146,6 +181,7 @@ fn with_direct_fallback<T>(
 ) -> Result<T, OnlineSearchError> {
     match request(use_proxy) {
         Ok(tracks) => Ok(tracks),
+        Err(error @ OnlineSearchError::QqSearch(_)) => Err(error),
         Err(proxy_error) if use_proxy => request(false).map_err(|direct_error| {
             OnlineSearchError::Network(format!(
                 "代理搜索失败: {proxy_error}; 直连搜索失败: {direct_error}"
@@ -1390,6 +1426,22 @@ fn parse_response(
     channel: OnlineSearchChannel,
     value: &Value,
 ) -> Result<Vec<Track>, OnlineSearchError> {
+    if channel == OnlineSearchChannel::QqMusic {
+        // 搜索服务失败时外层 code 仍可能为 0，且 song.list 为空。
+        for response in [Some(value), value.get("music.search.SearchCgiService")]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(code) = response.get("code") {
+                let code = text(Some(code))
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .ok_or(OnlineSearchError::InvalidResponse(channel.label()))?;
+                if code != 0 {
+                    return Err(OnlineSearchError::QqSearch(code));
+                }
+            }
+        }
+    }
     let values = match channel {
         OnlineSearchChannel::Kuwo => value.get("abslist").and_then(Value::as_array),
         OnlineSearchChannel::Kugou => value.pointer("/data/lists").and_then(Value::as_array),
@@ -1544,13 +1596,15 @@ fn parse_qq(value: &Value) -> Option<Track> {
             .or_else(|| value.get("name"))
             .or_else(|| value.get("title")),
     )?;
-    let artist = value
-        .get("singer")?
-        .as_array()?
-        .iter()
-        .filter_map(|item| text(item.get("name")))
-        .collect::<Vec<_>>()
-        .join(" / ");
+    let artist = match value.get("singer")? {
+        Value::String(name) => name.trim().to_owned(),
+        Value::Array(singers) => singers
+            .iter()
+            .filter_map(|item| text(item.get("name")))
+            .collect::<Vec<_>>()
+            .join(" / "),
+        _ => return None,
+    };
     if artist.is_empty() {
         return None;
     }
@@ -1786,6 +1840,39 @@ mod tests {
     }
 
     #[test]
+    fn qq_search_distinguishes_service_errors_from_empty_results() {
+        let mut response = serde_json::json!({
+            "code": 0, "music.search.SearchCgiService": {
+                "code": 2001, "data":{"body":{"song":{"list":[]}}}
+            }
+        });
+        let parse = |v: &Value| parse_response(OnlineSearchChannel::QqMusic, v);
+        assert!(matches!(
+            parse(&response),
+            Err(OnlineSearchError::QqSearch(2001))
+        ));
+        response["music.search.SearchCgiService"]["code"] = 0.into();
+        assert!(parse(&response).unwrap().is_empty());
+        response["code"] = "-1".into();
+        assert!(matches!(
+            parse(&response),
+            Err(OnlineSearchError::QqSearch(-1))
+        ));
+    }
+
+    #[test]
+    fn qq_suggestions_keep_song_mid_and_limit() {
+        let response = serde_json::json!({"code":0,"data":{"song":{"itemlist":[
+            {"id":"42","mid":"MID7","name":"测试","singer":"歌手"},
+            {"mid":"MID8","name":"测试二","singer":"歌手"}
+        ]}}});
+        let tracks = qq_suggestions(&response, 1);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "tx-MID7");
+        assert_eq!(tracks[0].artist, "歌手");
+    }
+
+    #[test]
     fn parses_current_qq_music_search_response() {
         let response = serde_json::json!({
             "code": 0,
@@ -1852,7 +1939,7 @@ mod tests {
     #[test]
     #[ignore = "需要联网调用 QQ 音乐搜索"]
     fn live_qq_music_search_returns_tracks() {
-        let tracks = search_online_with_proxy("周杰伦", OnlineSearchChannel::QqMusic, 5, false)
+        let tracks = search_online_with_proxy("周杰伦", OnlineSearchChannel::QqMusic, 30, false)
             .expect("QQ 音乐在线搜索失败");
 
         assert!(!tracks.is_empty(), "QQ 音乐搜索没有返回歌曲");
